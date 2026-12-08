@@ -10,6 +10,7 @@ const {
 } = require('../models');
 const { genToken, sha256Hex, maskKey } = require('../config/crypto');
 const E = require('../services/rewardEngine');
+const svc = require('../services/cashbackCycleService');
 const V = require('../utils/validate');
 
 const CARD_ATTRS = ['id', 'name', 'imageUrl', 'network', 'color', 'lastFour'];
@@ -169,6 +170,20 @@ async function attachMatchedEvents(userId, txns, events) {
   return txns;
 }
 
+/**
+ * matchedEvents plus `reward` — what this purchase actually earns now
+ * (cycle spend, cap and thresholds applied; see
+ * rewardEngine.summarizeTransactionReward) — for the ingest API responses.
+ */
+async function attachIngestDetails(userId, txns) {
+  if (!txns.length) return txns;
+  const events = await loadMatchEvents(userId);
+  await attachMatchedEvents(userId, txns, events);
+  const rewards = await svc.transactionRewards(userId, txns, events);
+  txns.forEach((t, i) => { t.reward = rewards[i]; });
+  return txns;
+}
+
 // ─────────────────────────────────────────────────────────────
 // Ingest (API key) — POST /api/ingest/card-transactions
 // ─────────────────────────────────────────────────────────────
@@ -222,7 +237,7 @@ function sendError(res, err) {
 exports.ingest = async (req, res, next) => {
   try {
     const r = await ingestOne(req.user.id, req.body);
-    const [txn] = await attachMatchedEvents(req.user.id, [toPublicTxn(r.txn)]);
+    const [txn] = await attachIngestDetails(req.user.id, [toPublicTxn(r.txn)]);
     res.status(r.status).json(txn);
   } catch (err) {
     if (err.expose) return sendError(res, err);
@@ -237,15 +252,22 @@ exports.ingestBatch = async (req, res, next) => {
     if (!list) return res.status(400).json({ error: 'TRANSACTIONS_REQUIRED', message: 'body 需為 { "transactions": [ ... ] }' });
     if (list.length > MAX_BATCH) return res.status(413).json({ error: 'BATCH_TOO_LARGE', message: `單次最多 ${MAX_BATCH} 筆` });
     const results = [];
+    const saved = [];
     for (let i = 0; i < list.length; i++) {
       try {
         const r = await ingestOne(req.user.id, list[i]);
-        results.push({ index: i, status: r.created ? 'created' : 'duplicate', id: r.txn.id, externalRef: r.txn.externalRef });
+        const entry = { index: i, status: r.created ? 'created' : 'duplicate', id: r.txn.id, externalRef: r.txn.externalRef };
+        results.push(entry);
+        saved.push({ entry, txn: toPublicTxn(r.txn) });
       } catch (err) {
         if (!err.expose) throw err;
         results.push({ index: i, status: 'error', error: err.code, message: err.message, ...(err.extra || {}) });
       }
     }
+    // Computed once everything is saved, so each purchase gets its share in
+    // time order regardless of the order the batch listed them in.
+    await attachIngestDetails(req.user.id, saved.map((s) => s.txn));
+    for (const s of saved) s.entry.reward = s.txn.reward;
     const count = (s) => results.filter((r) => r.status === s).length;
     res.json({ created: count('created'), duplicates: count('duplicate'), errors: count('error'), results });
   } catch (err) { next(err); }
@@ -262,7 +284,7 @@ async function findByRef(userId, ref) {
 exports.ingestGet = async (req, res, next) => {
   try {
     const row = await findByRef(req.user.id, req.params.externalRef);
-    const [txn] = await attachMatchedEvents(req.user.id, [toPublicTxn(row)]);
+    const [txn] = await attachIngestDetails(req.user.id, [toPublicTxn(row)]);
     res.json(txn);
   } catch (err) { if (err.expose) return sendError(res, err); next(err); }
 };
@@ -288,7 +310,7 @@ exports.ingestUpdate = async (req, res, next) => {
     if (V.has(b, 'latitude') || V.has(b, 'longitude')) Object.assign(row, parseLatLng(b));
     await row.save();
     const fresh = await CardTransaction.findByPk(row.id, { include: txnInclude() });
-    const [txn] = await attachMatchedEvents(req.user.id, [toPublicTxn(fresh)]);
+    const [txn] = await attachIngestDetails(req.user.id, [toPublicTxn(fresh)]);
     res.json(txn);
   } catch (err) { if (err.expose) return sendError(res, err); next(err); }
 };

@@ -576,12 +576,166 @@ function computeUsage(event, allTxns, win, opts = {}) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// 刷哪張 — best card / payment method for a purchase
+// 這筆拿多少 — the reward one recorded transaction earns
 // ─────────────────────────────────────────────────────────────
 
 function needsRegistration(event) {
   return !!event.requiresRegistration && !event.registeredAt;
 }
+
+const REWARD_TYPES = ['cash', 'point', 'coupon', 'other'];
+const REWARD_UNIT_LABELS = { cash: '現金', point: '點數', coupon: '折價券', other: '其他' };
+
+function rewardTypeOf(event) {
+  return REWARD_TYPES.includes(event.rewardType) ? event.rewardType : 'cash';
+}
+
+/** Strict "a happened before b" for transactions: by time, then by id. */
+function txnBefore(a, b) {
+  const ta = toDate(a.transactionAt).getTime();
+  const tb = toDate(b.transactionAt).getTime();
+  if (ta !== tb) return ta < tb;
+  const ia = Number(a.id);
+  const ib = Number(b.id);
+  return Number.isFinite(ia) && Number.isFinite(ib) && ia < ib;
+}
+
+/**
+ * The reward `txn` earns from `event` in its cycle `win`, attributed in
+ * time order: the cycle's reward up to and including this transaction minus
+ * the reward just before it. Across a cycle these add up exactly to the
+ * cycle's total, so the cap goes to the earliest purchases, and with a
+ * cycle-total minimum the purchase that crosses it gets the whole cycle's
+ * reward (earlier ones get 0). Back-filled purchases are placed by their
+ * own transactionAt, not by when they were reported.
+ *
+ *   cycleTxns : transactions already restricted to this event's cards /
+ *               payment rule / window (see baseMatches); `txn` itself may
+ *               or may not be among them.
+ *
+ * status: 'earned' | 'capReached' (cap used up before this purchase) |
+ *         'belowThreshold' (cycle-total minimum not met yet) | 'zero'
+ *         (counts, but adds nothing — e.g. rounds to 0, or disqualified).
+ */
+function transactionReward(event, cycleTxns, txn, win = null) {
+  const sameTxn = (t) => t === txn || (txn.id != null && t.id != null && String(t.id) === String(txn.id));
+  const prior = (cycleTxns || []).filter((t) => !sameTxn(t) && txnBefore(t, txn));
+  const before = evaluateCycle(event, prior, win);
+  const after = evaluateCycle(event, prior.concat([txn]), win);
+  const micro = toScaled(after.estimatedReward || 0, 6) - toScaled(before.estimatedReward || 0, 6);
+  const reward = microToNumber(micro > 0n ? micro : 0n);
+
+  let status = 'earned';
+  if (!(reward > 0)) {
+    if (before.capReached) status = 'capReached';
+    else if (!after.thresholdMet) status = 'belowThreshold';
+    else status = 'zero';
+  }
+  const type = rewardTypeOf(event);
+  return {
+    eventId: event.id,
+    title: event.title,
+    rewardType: type,
+    unitLabel: REWARD_UNIT_LABELS[type],
+    reward,
+    status,
+    cycleStart: win && win.start ? formatDateOnly(win.start) : null,
+    cycleEnd: win && win.end ? formatDateOnly(addDays(win.end, -1)) : null,
+    cycleReward: after.estimatedReward,
+    cap: after.cap,
+    capReached: after.capReached,
+    remainingReward: after.remainingReward,
+    thresholdMet: after.thresholdMet,
+    remainingToThreshold: after.remainingToThreshold,
+    needsRegistration: needsRegistration(event)
+  };
+}
+
+function formatRewardNumber(n) {
+  return Number(n).toLocaleString('zh-TW', { maximumFractionDigits: 6 });
+}
+
+/** "64 元" / "30 點" / "50 元折價券" / "10" — used in the one-line text. */
+function formatRewardAmount(n, type) {
+  const v = formatRewardNumber(n);
+  if (type === 'cash') return `${v} 元`;
+  if (type === 'point') return `${v} 點`;
+  if (type === 'coupon') return `${v} 元折價券`;
+  return v;
+}
+
+/**
+ * Adds up the per-campaign results of transactionReward into the answer an
+ * external caller wants in one glance:
+ *   hasReward  whether this purchase earns anything
+ *   amount     the total, when every earning campaign pays in the same unit
+ *              (null when units are mixed — use totals[])
+ *   unit       'cash' | 'point' | 'coupon' | 'other' | 'mixed' | null
+ *   unitLabel  現金 / 點數 / 折價券 / 其他 / 「現金＋點數」…
+ *   totals     [{ unit, unitLabel, amount }] one per unit
+ *   eventsText titles of the campaigns that pay, joined with「、」
+ *   text       a ready-to-show sentence
+ *   events     every campaign the purchase counts towards (including 0)
+ */
+function summarizeTransactionReward(items) {
+  const events = (items || []).slice().sort((a, b) => b.reward - a.reward);
+  const earned = events.filter((x) => x.reward > 0);
+
+  const sums = new Map();
+  for (const x of earned) sums.set(x.rewardType, (sums.get(x.rewardType) || 0n) + toScaled(x.reward, 6));
+  const totals = REWARD_TYPES.filter((u) => sums.has(u)).map((u) => ({
+    unit: u, unitLabel: REWARD_UNIT_LABELS[u], amount: microToNumber(sums.get(u))
+  }));
+
+  let amount = 0;
+  let unit = null;
+  let unitLabel = null;
+  if (totals.length === 1) {
+    ({ amount, unit, unitLabel } = totals[0]);
+  } else if (totals.length > 1) {
+    amount = null;
+    unit = 'mixed';
+    unitLabel = totals.map((t) => t.unitLabel).join('＋');
+  }
+
+  const notes = [];
+  for (const x of events) {
+    if (x.needsRegistration) notes.push(`${x.title} 尚未登錄`);
+    if (x.reward > 0 && x.capReached) notes.push(`${x.title} 本期已達上限`);
+  }
+  let text;
+  if (earned.length) {
+    const total = totals.map((t) => `${t.unitLabel} ${formatRewardAmount(t.amount, t.unit)}`).join('＋');
+    const detail = earned.map((x) => (earned.length > 1 ? `${x.title} ${formatRewardAmount(x.reward, x.rewardType)}` : x.title)).join('、');
+    text = `這筆回饋 ${total}（${detail}）`;
+  } else if (events.length) {
+    const why = events.map((x) => {
+      if (x.status === 'capReached') return `${x.title} 本期已達上限`;
+      if (x.status === 'belowThreshold') return `${x.title} 本期累積還差 ${formatRewardNumber(x.remainingToThreshold)} 元才有回饋`;
+      return `${x.title} 回饋計算後為 0`;
+    });
+    text = `這筆沒有回饋（${why.join('；')}）`;
+  } else {
+    text = '這筆沒有符合的回饋活動';
+  }
+  if (notes.length) text += `；注意：${notes.join('、')}`;
+
+  return {
+    hasReward: earned.length > 0,
+    amount,
+    unit,
+    unitLabel,
+    totals,
+    eventCount: earned.length,
+    eventsText: earned.map((x) => x.title).join('、'),
+    text,
+    events
+  };
+}
+
+// ─────────────────────────────────────────────────────────────
+// 刷哪張 — best card / payment method for a purchase
+// ─────────────────────────────────────────────────────────────
 
 /**
  * Ranks every card × payment-method combination that some active campaign
@@ -730,5 +884,8 @@ module.exports = {
   // evaluation
   evaluateCycle,
   computeUsage,
+  transactionReward,
+  summarizeTransactionReward,
+  REWARD_UNIT_LABELS,
   recommend
 };

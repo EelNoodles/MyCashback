@@ -219,6 +219,87 @@ test('API key ingest: alias / case-insensitive / last-four matching, idempotency
   await srv.put(`/api/transactions/api-keys/${k.body.id}`, { isActive: true });
 });
 
+test('API key ingest returns the reward this purchase earns (cap, threshold, units, time order)', async (t) => {
+  if (!needDb(t)) return;
+  const me = { user: 'rewarder' };
+  const mk = async (url, body) => {
+    const r = await srv.post(url, body, me);
+    assert.equal(r.status, 201, r.text);
+    return r.body;
+  };
+  const pi = await mk('/api/tags/cards', { name: 'Pi' });
+  const richart = await mk('/api/tags/cards', { name: 'Richart' });
+  await mk('/api/tags/cards', { name: 'Plain' });
+  const linepay = await mk('/api/tags/payment-methods', { name: 'LINE Pay' });
+  const span = { startDate: dayOffset(-30), endDate: dayOffset(30), cycleType: 'none' };
+  await mk('/api/cashback', { ...span, title: 'Pi LINE Pay 5%', cashbackPercent: 5, maxReward: 100, cardIds: [pi.id], paymentMethodIds: [linepay.id] });
+  await mk('/api/cashback', { ...span, title: 'Pi 加碼 1%', cashbackPercent: 1, cardIds: [pi.id], paymentMethodIds: [linepay.id] });
+  await mk('/api/cashback', { ...span, title: 'Pi 點數 2%', cashbackPercent: 2, rewardType: 'point', cardIds: [pi.id] });
+  await mk('/api/cashback', { ...span, title: 'Richart 滿 3000 送 100', cashbackFixed: 100, minimumSpend: 3000, minimumSpendScope: 'cycleTotal', cardIds: [richart.id] });
+  const key = await mk('/api/transactions/api-keys', { name: 'ledger' });
+  const auth = { user: null, headers: { Authorization: `Bearer ${key.token}` } };
+  const ingest = (body) => srv.post('/api/ingest/card-transactions', body, auth);
+  const pay = (amount, h, extra = {}) => ingest({ cardName: 'Pi', paymentMethodName: 'LINE Pay', amount, transactionAt: hoursAgo(h), ...extra });
+
+  // Two cash campaigns stack.
+  const r1 = await pay(1000, 10, { externalRef: 'R-1', note: '全聯' });
+  assert.equal(r1.status, 201, r1.text);
+  assert.deepEqual(
+    [r1.body.reward.hasReward, r1.body.reward.amount, r1.body.reward.unit, r1.body.reward.unitLabel, r1.body.reward.eventCount],
+    [true, 60, 'cash', '現金', 2]
+  );
+  assert.equal(r1.body.reward.eventsText, 'Pi LINE Pay 5%、Pi 加碼 1%');
+  assert.equal(r1.body.reward.text, '這筆回饋 現金 60 元（Pi LINE Pay 5% 50 元、Pi 加碼 1% 10 元）');
+  assert.equal(r1.body.matchedEvents.length, 2); // still there
+
+  // The 5% campaign only has 50 left under its cap of 100.
+  const r2 = await pay(1500, 9, { externalRef: 'R-2' });
+  assert.equal(r2.body.reward.amount, 65);
+  assert.match(r2.body.reward.text, /Pi LINE Pay 5% 本期已達上限/);
+  const r3 = await pay(200, 8);
+  assert.equal(r3.body.reward.amount, 2);
+  assert.equal(r3.body.reward.eventsText, 'Pi 加碼 1%');
+  assert.equal(r3.body.reward.events.find((e) => e.title === 'Pi LINE Pay 5%').status, 'capReached');
+
+  // Points.
+  const r4 = await ingest({ cardName: 'Pi', amount: 500, transactionAt: hoursAgo(7) });
+  assert.deepEqual([r4.body.reward.amount, r4.body.reward.unit, r4.body.reward.unitLabel], [10, 'point', '點數']);
+  assert.equal(r4.body.reward.text, '這筆回饋 點數 10 點（Pi 點數 2%）');
+
+  // Cycle-total threshold: nothing until the purchase that crosses it.
+  const r5 = await ingest({ cardName: 'Richart', amount: 1000, transactionAt: hoursAgo(6) });
+  assert.deepEqual([r5.body.reward.hasReward, r5.body.reward.amount, r5.body.reward.unit], [false, 0, null]);
+  assert.equal(r5.body.reward.text, '這筆沒有回饋（Richart 滿 3000 送 100 本期累積還差 2,000 元才有回饋）');
+  const r6 = await ingest({ cardName: 'Richart', amount: 2500, transactionAt: hoursAgo(5) });
+  assert.equal(r6.body.reward.amount, 100);
+
+  const r7 = await ingest({ cardName: 'Plain', amount: 300 });
+  assert.equal(r7.body.reward.hasReward, false);
+  assert.equal(r7.body.reward.text, '這筆沒有符合的回饋活動');
+  assert.deepEqual(r7.body.reward.events, []);
+
+  // Retrying with the same externalRef returns the same answer.
+  const again = await pay(1000, 10, { externalRef: 'R-1' });
+  assert.equal(again.status, 200);
+  assert.equal(again.body.reward.amount, 60);
+
+  // A back-filled earlier purchase takes its share first, in time order.
+  const early = await pay(400, 20);
+  assert.equal(early.body.reward.amount, 24); // 20 + 4
+  const g2 = await srv.get('/api/ingest/card-transactions/R-2', auth);
+  assert.equal(g2.body.reward.amount, 45); // 5%: 1400→2900 = 70→100 (cap) → 30, + 15
+  const u1 = await srv.put('/api/ingest/card-transactions/R-1', { amount: 2000 }, auth);
+  assert.equal(u1.body.reward.amount, 100); // 5%: 400→2400 = 20→100 (cap) → 80, + 20
+
+  const batch = await srv.post('/api/ingest/card-transactions/batch', {
+    transactions: [{ cardName: 'Pi', paymentMethodName: 'LINE Pay', amount: 100, externalRef: 'B-R1' }, { cardName: '???', amount: 1 }]
+  }, auth);
+  assert.equal(batch.status, 200, batch.text);
+  assert.equal(batch.body.results[0].reward.amount, 1);
+  assert.equal(batch.body.results[0].reward.eventsText, 'Pi 加碼 1%');
+  assert.equal(batch.body.results[1].reward, undefined);
+});
+
 test('transactions list: search by card name, totals, stats', async (t) => {
   if (!needDb(t)) return;
   const all = await srv.get('/api/transactions?pageSize=5');

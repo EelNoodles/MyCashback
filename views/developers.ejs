@@ -41,7 +41,8 @@
         <pre class="codeblock mt-2">curl -X POST '<%= base %>/api/ingest/card-transactions' \
   -H 'Authorization: Bearer mcb_你的金鑰' \
   -H 'Content-Type: application/json' \
-  -d '{"cardName":"玉山 Pi 卡","paymentMethodName":"LINE Pay","amount":1280,"transactionAt":"2026-11-15T13:05:00+08:00","note":"全聯","externalRef":"ledger-8831"}'</pre></div>
+  -d '{"cardName":"玉山 Pi 卡","paymentMethodName":"LINE Pay","amount":1280,"transactionAt":"2026-11-15T13:05:00+08:00","note":"全聯","externalRef":"ledger-8831"}'</pre>
+        <div class="mt-2">回應的 <code>reward</code> 就是這筆拿到的回饋（已套用本期上限與門檻、多個活動加總）：<code>hasReward</code> 有沒有、<code>amount</code> 數量、<code>unitLabel</code> 單位（現金 / 點數）、<code>eventsText</code> 回饋活動，<code>text</code> 是一行說明，例如「這筆回饋 現金 64 元（玉山 Pi 卡 LINE Pay 5%）」。</div></div>
       <div><b>3. 結帳前問「刷哪張」</b>：
         <pre class="codeblock mt-2">curl '<%= base %>/api/external/recommend?amount=1000&merchant=全聯' \
   -H 'Authorization: Bearer mcb_你的金鑰'</pre></div>
