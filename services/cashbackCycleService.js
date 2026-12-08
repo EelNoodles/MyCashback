@@ -98,8 +98,38 @@ async function loadCurrentCycleTransactions(userId, events, at = new Date()) {
   return loadTransactionsFor(userId, pairs);
 }
 
+/**
+ * The reward each of `txns` earns, one summary per transaction (same
+ * order) — see rewardEngine.transactionReward / summarizeTransactionReward.
+ * Every campaign the transaction counts towards is evaluated in the cycle
+ * that contains the transaction; one query loads all cycles needed.
+ *
+ *   events : the user's campaigns as plain objects with cards /
+ *            paymentMethods (ids are enough)
+ *   txns   : saved transactions (public shape is fine)
+ */
+async function transactionRewards(userId, txns, events) {
+  const list = (events || []).map(toPlain);
+  const jobs = txns.map((txn) => list
+    .filter((ev) => E.eventMatchesTransaction(ev, txn))
+    .map((ev) => ({ ev, win: E.cycleWindowAt(ev, txn.transactionAt) })));
+  const all = jobs.flat();
+  const rows = all.length ? await loadTransactionsFor(userId, all) : [];
+  const perCycle = new Map(); // a batch often has many purchases in the same cycle
+  return txns.map((txn, i) => E.summarizeTransactionReward(jobs[i].map(({ ev, win }) => {
+    const key = `${ev.id}:${win.start ? win.start.getTime() : ''}:${win.end ? win.end.getTime() : ''}`;
+    if (!perCycle.has(key)) perCycle.set(key, rows.filter((t) => E.baseMatches(ev, t, win)));
+    const cycleTxns = perCycle.get(key);
+    // Prefer the stored row so the merchant text matches what the cycle's
+    // usage figures use.
+    const self = cycleTxns.find((t) => String(t.id) === String(txn.id)) || txn;
+    return E.transactionReward(ev, cycleTxns, self, win);
+  })));
+}
+
 module.exports = {
   withUsage,
+  transactionRewards,
   loadTransactionsFor,
   loadCurrentCycleTransactions,
   computeEventUsage,

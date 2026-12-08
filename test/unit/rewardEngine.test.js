@@ -259,3 +259,89 @@ test('recommend ranks combos by the marginal reward, cap-aware and stacking', ()
   const onlyNoEpay = E.recommend({ events, txns, amount: 1000, at: now, paymentMethodId: 'none' });
   assert.ok(onlyNoEpay.options.every((o) => o.paymentMethodId === null));
 });
+
+test('transactionReward attributes the cycle reward in time order (cap goes to the earliest purchases)', () => {
+  const ev = baseEv({ id: 7, title: 'A 5%', cashbackPercent: 5, maxReward: 100 });
+  const w = E.cycleWindowAt(ev, at('2026-11-15T12:00:00+08:00'));
+  const a = txn(1500, '2026-11-02T10:00:00+08:00');
+  const b = txn(1000, '2026-11-05T10:00:00+08:00');
+  const c = txn(500, '2026-11-09T10:00:00+08:00');
+  const all = [a, b, c];
+  const ra = E.transactionReward(ev, all, a, w);
+  const rb = E.transactionReward(ev, all, b, w);
+  const rc = E.transactionReward(ev, all, c, w);
+  assert.deepEqual([ra.reward, rb.reward, rc.reward], [75, 25, 0]); // adds up to the cycle total (cap 100)
+  assert.equal(ra.status, 'earned');
+  assert.equal(rb.capReached, true);
+  assert.equal(rc.status, 'capReached');
+  assert.equal(rc.cycleReward, 100);
+  assert.deepEqual([ra.cycleStart, ra.cycleEnd], ['2026-11-01', '2026-11-30']);
+  assert.equal(ra.rewardType, 'cash');
+  assert.equal(ra.unitLabel, '現金');
+  // A back-filled purchase is placed by its own date, not by when it was reported.
+  const early = txn(400, '2026-11-01T09:00:00+08:00');
+  assert.equal(E.transactionReward(ev, all.concat([early]), early, w).reward, 20);
+  // Same timestamp → the lower id counts first.
+  const tie = { ...b, id: b.id + 100 };
+  assert.equal(E.transactionReward(ev, all.concat([tie]), tie, w).reward, 0);
+});
+
+test('transactionReward: cycle-total threshold credits the purchase that crosses it', () => {
+  const ev = baseEv({ id: 8, title: '滿 3000 送 100', cashbackFixed: 100, minimumSpend: 3000, minimumSpendScope: 'cycleTotal', rewardType: 'point' });
+  const a = txn(1000, '2026-11-02T10:00:00+08:00');
+  const b = txn(2500, '2026-11-03T10:00:00+08:00');
+  const ra = E.transactionReward(ev, [a, b], a);
+  assert.equal(ra.reward, 0);
+  assert.equal(ra.status, 'belowThreshold');
+  assert.equal(ra.remainingToThreshold, 2000);
+  const rb = E.transactionReward(ev, [a, b], b);
+  assert.equal(rb.reward, 100);
+  assert.equal(rb.rewardType, 'point');
+  assert.equal(rb.unitLabel, '點數');
+});
+
+test('summarizeTransactionReward: totals, unit, campaign text', () => {
+  const r = (o) => ({ eventId: 1, title: 'X', rewardType: 'cash', unitLabel: '現金', reward: 0, status: 'earned', capReached: false, remainingToThreshold: 0, needsRegistration: false, ...o });
+
+  const cash = E.summarizeTransactionReward([r({ eventId: 1, title: 'Pi 5%', reward: 64 }), r({ eventId: 2, title: '週末加碼', reward: 10.5 })]);
+  assert.equal(cash.hasReward, true);
+  assert.equal(cash.amount, 74.5);
+  assert.equal(cash.unit, 'cash');
+  assert.equal(cash.unitLabel, '現金');
+  assert.equal(cash.eventCount, 2);
+  assert.equal(cash.eventsText, 'Pi 5%、週末加碼');
+  assert.equal(cash.text, '這筆回饋 現金 74.5 元（Pi 5% 64 元、週末加碼 10.5 元）');
+  assert.deepEqual(cash.totals, [{ unit: 'cash', unitLabel: '現金', amount: 74.5 }]);
+
+  const one = E.summarizeTransactionReward([r({ title: 'CUBE 3%', rewardType: 'point', unitLabel: '點數', reward: 30, capReached: true })]);
+  assert.equal(one.amount, 30);
+  assert.equal(one.unit, 'point');
+  assert.equal(one.unitLabel, '點數');
+  assert.equal(one.text, '這筆回饋 點數 30 點（CUBE 3%）；注意：CUBE 3% 本期已達上限');
+
+  const mixed = E.summarizeTransactionReward([
+    r({ eventId: 1, title: 'A', reward: 20 }),
+    r({ eventId: 2, title: 'B', rewardType: 'point', unitLabel: '點數', reward: 30, needsRegistration: true }),
+    r({ eventId: 3, title: 'C', reward: 0, status: 'capReached', capReached: true })
+  ]);
+  assert.equal(mixed.hasReward, true);
+  assert.equal(mixed.amount, null);
+  assert.equal(mixed.unit, 'mixed');
+  assert.equal(mixed.unitLabel, '現金＋點數');
+  assert.deepEqual(mixed.totals.map((t) => [t.unit, t.amount]), [['cash', 20], ['point', 30]]);
+  assert.equal(mixed.eventsText, 'B、A'); // largest first; C paid nothing
+  assert.equal(mixed.events.length, 3);
+  assert.equal(mixed.text, '這筆回饋 現金 20 元＋點數 30 點（B 30 點、A 20 元）；注意：B 尚未登錄');
+
+  const zero = E.summarizeTransactionReward([r({ title: 'Richart', reward: 0, status: 'belowThreshold', remainingToThreshold: 1200 })]);
+  assert.equal(zero.hasReward, false);
+  assert.equal(zero.amount, 0);
+  assert.equal(zero.unit, null);
+  assert.equal(zero.eventsText, '');
+  assert.equal(zero.text, '這筆沒有回饋（Richart 本期累積還差 1,200 元才有回饋）');
+
+  const none = E.summarizeTransactionReward([]);
+  assert.equal(none.hasReward, false);
+  assert.equal(none.text, '這筆沒有符合的回饋活動');
+  assert.deepEqual(none.events, []);
+});

@@ -42,7 +42,7 @@
 
 - **卡片對應**：cardName 完全相同 → 忽略大小寫/空白後比對名稱與「別名」 → cardLastFour 末四碼。
 - **冪等**：帶 externalRef 時，重送同一筆會回 **200** 與原紀錄，不會重複建立；網路逾時可放心重試。
-- **回應**會附上 matchedEvents（這筆會計入哪些活動）。
+- **回應**會附上 matchedEvents（這筆會計入哪些活動）與 **reward**（這筆實際拿到多少回饋，已套用本期上限與門檻、多個活動自動加總）：`reward.hasReward` 有沒有回饋、`reward.amount` 數量、`reward.unit` / `reward.unitLabel` 單位（現金 / 點數）、`reward.eventsText` 回饋活動、`reward.text` 一行說明（例如「這筆回饋 現金 64 元（玉山 Pi 卡 LINE Pay 5%）」）。同時有現金與點數時 amount 為 null、unit 為 mixed，請看 `reward.totals`。
 
 **Request body**（JSON）
 
@@ -92,6 +92,7 @@
 | `matchedEvents` | object[] |  |
 | `createdAt` | datetime | 建立時間 |
 | `updatedAt` | datetime | 更新時間 |
+| `reward` | TransactionReward | 這筆交易實際拿到的回饋：依交易所在週期的已刷金額、上限、門檻計算，多個活動自動加總。同一期內依交易時間先後分配（上限先給較早的消費；累積門檻由跨過門檻的那筆拿到整期回饋），所以同一期每筆的 reward 加起來剛好等於該期應得回饋。 |
 
 ```json
 {
@@ -133,7 +134,42 @@
     }
   ],
   "createdAt": "2026-11-15T05:05:01.000Z",
-  "updatedAt": "2026-11-15T05:05:01.000Z"
+  "updatedAt": "2026-11-15T05:05:01.000Z",
+  "reward": {
+    "hasReward": true,
+    "amount": 64,
+    "unit": "cash",
+    "unitLabel": "現金",
+    "totals": [
+      {
+        "unit": "cash",
+        "unitLabel": "現金",
+        "amount": 64
+      }
+    ],
+    "eventCount": 1,
+    "eventsText": "玉山 Pi 卡 LINE Pay 5%",
+    "text": "這筆回饋 現金 64 元（玉山 Pi 卡 LINE Pay 5%）",
+    "events": [
+      {
+        "eventId": 12,
+        "title": "玉山 Pi 卡 LINE Pay 5%",
+        "rewardType": "cash",
+        "unitLabel": "現金",
+        "reward": 64,
+        "status": "earned",
+        "cycleStart": "2026-11-01",
+        "cycleEnd": "2026-11-30",
+        "cycleReward": 250,
+        "cap": 300,
+        "capReached": false,
+        "remainingReward": 50,
+        "thresholdMet": true,
+        "remainingToThreshold": 0,
+        "needsRegistration": false
+      }
+    ]
+  }
 }
 ```
 
@@ -165,7 +201,7 @@ curl -X POST 'https://你的網域/api/ingest/card-transactions' \
 
 **認證**：API 金鑰
 
-一次回報多筆（例如補登歷史資料）。每筆獨立處理，單筆失敗不影響其他筆；用 results[].status 判斷每筆結果。
+一次回報多筆（例如補登歷史資料）。每筆獨立處理，單筆失敗不影響其他筆；用 results[].status 判斷每筆結果。成功（created / duplicate）的每筆附 reward，格式同單筆回報；全部寫入後才計算，所以結果與 transactions 的排列順序無關，只看交易時間。
 
 **Request body**（JSON）
 
@@ -211,7 +247,42 @@ curl -X POST 'https://你的網域/api/ingest/card-transactions' \
       "index": 0,
       "status": "created",
       "id": 501,
-      "externalRef": "ledger-8831"
+      "externalRef": "ledger-8831",
+      "reward": {
+        "hasReward": true,
+        "amount": 64,
+        "unit": "cash",
+        "unitLabel": "現金",
+        "totals": [
+          {
+            "unit": "cash",
+            "unitLabel": "現金",
+            "amount": 64
+          }
+        ],
+        "eventCount": 1,
+        "eventsText": "玉山 Pi 卡 LINE Pay 5%",
+        "text": "這筆回饋 現金 64 元（玉山 Pi 卡 LINE Pay 5%）",
+        "events": [
+          {
+            "eventId": 12,
+            "title": "玉山 Pi 卡 LINE Pay 5%",
+            "rewardType": "cash",
+            "unitLabel": "現金",
+            "reward": 64,
+            "status": "earned",
+            "cycleStart": "2026-11-01",
+            "cycleEnd": "2026-11-30",
+            "cycleReward": 250,
+            "cap": 300,
+            "capReached": false,
+            "remainingReward": 50,
+            "thresholdMet": true,
+            "remainingToThreshold": 0,
+            "needsRegistration": false
+          }
+        ]
+      }
     },
     {
       "index": 1,
@@ -249,7 +320,7 @@ curl -X POST 'https://你的網域/api/ingest/card-transactions/batch' \
 
 **認證**：API 金鑰
 
-確認某筆是否已回報成功。
+確認某筆是否已回報成功；附 reward（這筆目前拿到多少回饋，格式同回報 API）。
 
 **參數**
 
@@ -278,6 +349,7 @@ curl -X POST 'https://你的網域/api/ingest/card-transactions/batch' \
 | `matchedEvents` | object[] |  |
 | `createdAt` | datetime | 建立時間 |
 | `updatedAt` | datetime | 更新時間 |
+| `reward` | TransactionReward | 這筆交易實際拿到的回饋：依交易所在週期的已刷金額、上限、門檻計算，多個活動自動加總。同一期內依交易時間先後分配（上限先給較早的消費；累積門檻由跨過門檻的那筆拿到整期回饋），所以同一期每筆的 reward 加起來剛好等於該期應得回饋。 |
 
 ```json
 {
@@ -319,7 +391,42 @@ curl -X POST 'https://你的網域/api/ingest/card-transactions/batch' \
     }
   ],
   "createdAt": "2026-11-15T05:05:01.000Z",
-  "updatedAt": "2026-11-15T05:05:01.000Z"
+  "updatedAt": "2026-11-15T05:05:01.000Z",
+  "reward": {
+    "hasReward": true,
+    "amount": 64,
+    "unit": "cash",
+    "unitLabel": "現金",
+    "totals": [
+      {
+        "unit": "cash",
+        "unitLabel": "現金",
+        "amount": 64
+      }
+    ],
+    "eventCount": 1,
+    "eventsText": "玉山 Pi 卡 LINE Pay 5%",
+    "text": "這筆回饋 現金 64 元（玉山 Pi 卡 LINE Pay 5%）",
+    "events": [
+      {
+        "eventId": 12,
+        "title": "玉山 Pi 卡 LINE Pay 5%",
+        "rewardType": "cash",
+        "unitLabel": "現金",
+        "reward": 64,
+        "status": "earned",
+        "cycleStart": "2026-11-01",
+        "cycleEnd": "2026-11-30",
+        "cycleReward": 250,
+        "cap": 300,
+        "capReached": false,
+        "remainingReward": 50,
+        "thresholdMet": true,
+        "remainingToThreshold": 0,
+        "needsRegistration": false
+      }
+    ]
+  }
 }
 ```
 
@@ -343,7 +450,7 @@ curl -X GET 'https://你的網域/api/ingest/card-transactions/ledger-8831' \
 
 **認證**：API 金鑰
 
-部分更新：只會修改 body 有帶的欄位（例如記帳系統修正了金額或商家）。欄位定義同回報 API。
+部分更新：只會修改 body 有帶的欄位（例如記帳系統修正了金額或商家）。欄位定義同回報 API；回應的 reward 依修改後的內容重算。
 
 **參數**
 
@@ -393,6 +500,7 @@ curl -X GET 'https://你的網域/api/ingest/card-transactions/ledger-8831' \
 | `matchedEvents` | object[] |  |
 | `createdAt` | datetime | 建立時間 |
 | `updatedAt` | datetime | 更新時間 |
+| `reward` | TransactionReward | 這筆交易實際拿到的回饋：依交易所在週期的已刷金額、上限、門檻計算，多個活動自動加總。同一期內依交易時間先後分配（上限先給較早的消費；累積門檻由跨過門檻的那筆拿到整期回饋），所以同一期每筆的 reward 加起來剛好等於該期應得回饋。 |
 
 ```json
 {
@@ -434,7 +542,42 @@ curl -X GET 'https://你的網域/api/ingest/card-transactions/ledger-8831' \
     }
   ],
   "createdAt": "2026-11-15T05:05:01.000Z",
-  "updatedAt": "2026-11-15T05:05:01.000Z"
+  "updatedAt": "2026-11-15T05:05:01.000Z",
+  "reward": {
+    "hasReward": true,
+    "amount": 64,
+    "unit": "cash",
+    "unitLabel": "現金",
+    "totals": [
+      {
+        "unit": "cash",
+        "unitLabel": "現金",
+        "amount": 64
+      }
+    ],
+    "eventCount": 1,
+    "eventsText": "玉山 Pi 卡 LINE Pay 5%",
+    "text": "這筆回饋 現金 64 元（玉山 Pi 卡 LINE Pay 5%）",
+    "events": [
+      {
+        "eventId": 12,
+        "title": "玉山 Pi 卡 LINE Pay 5%",
+        "rewardType": "cash",
+        "unitLabel": "現金",
+        "reward": 64,
+        "status": "earned",
+        "cycleStart": "2026-11-01",
+        "cycleEnd": "2026-11-30",
+        "cycleReward": 250,
+        "cap": 300,
+        "capReached": false,
+        "remainingReward": 50,
+        "thresholdMet": true,
+        "remainingToThreshold": 0,
+        "needsRegistration": false
+      }
+    ]
+  }
 }
 ```
 

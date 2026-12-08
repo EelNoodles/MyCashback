@@ -183,6 +183,43 @@ const schemas = {
     updatedAt: dateTime('更新時間')
   }),
 
+  TransactionReward: obj({
+    hasReward: bool('這筆有沒有回饋（任一活動回饋大於 0）', { example: true }),
+    amount: nullable(num('回饋合計（數量）。有回饋的活動都同一單位時才有值；單位混合時為 null，請改看 totals；沒有回饋為 0', { example: 64 })),
+    unit: nullable(str('單位：cash=現金、point=點數、coupon=折價券、other=其他、mixed=混合；沒有回饋為 null', { enum: ['cash', 'point', 'coupon', 'other', 'mixed'] })),
+    unitLabel: nullable(str('單位中文：現金 / 點數 / 折價券 / 其他；混合時如「現金＋點數」', { example: '現金' })),
+    totals: arr(obj({
+      unit: str('單位', { enum: ['cash', 'point', 'coupon', 'other'] }), unitLabel: str('單位中文'), amount: num('此單位的回饋合計')
+    }, null, '依單位分開的合計（單位混合時用這個）')),
+    eventCount: int('有回饋的活動數'),
+    eventsText: str('有回饋的活動名稱，以「、」串接（回饋多的在前）；沒有回饋為空字串', { example: '玉山 Pi 卡 LINE Pay 5%' }),
+    text: str('一行說明，可直接顯示或朗讀；含各活動金額、沒有回饋的原因與「尚未登錄 / 已達上限」提醒', { example: '這筆回饋 現金 64 元（玉山 Pi 卡 LINE Pay 5%）' }),
+    events: arr(obj({
+      eventId: int('活動 ID'),
+      title: str('活動名稱'),
+      rewardType: str('回饋類型', { enum: ['cash', 'point', 'coupon', 'other'] }),
+      unitLabel: str('單位中文'),
+      reward: num('這筆從此活動拿到的回饋'),
+      status: str('earned=有回饋；capReached=本期上限在這筆之前已用完；belowThreshold=本期累積門檻還沒達到；zero=計入但回饋為 0（例如金額太小捨入後為 0）',
+        { enum: ['earned', 'capReached', 'belowThreshold', 'zero'] }),
+      cycleStart: nullable(date('這筆所在週期第一天（無週期=活動開始日）')),
+      cycleEnd: nullable(date('這筆所在週期最後一天（含）')),
+      cycleReward: nullable(num('這期目前累計應得回饋（含這筆與之前的交易）')),
+      cap: nullable(num('每期上限')),
+      capReached: nullable(bool('算上這筆後是否已達上限')),
+      remainingReward: nullable(num('算上這筆後本期還可拿多少')),
+      thresholdMet: bool('算上這筆後是否已達累積門檻'),
+      remainingToThreshold: num('距累積門檻還差多少'),
+      needsRegistration: bool('活動需登錄但尚未登錄（沒登錄銀行不會給）')
+    }, null, '這筆計入的每個活動（含回饋為 0 的），回饋多的在前'))
+  }, null, '這筆交易實際拿到的回饋：依交易所在週期的已刷金額、上限、門檻計算，多個活動自動加總。'
+    + '同一期內依交易時間先後分配（上限先給較早的消費；累積門檻由跨過門檻的那筆拿到整期回饋），所以同一期每筆的 reward 加起來剛好等於該期應得回饋。'),
+
+  IngestedTransaction: {
+    allOf: [ref('Transaction'), obj({ reward: ref('TransactionReward') })],
+    description: '交易內容，另附 reward（這筆拿到多少回饋）'
+  },
+
   IngestTransaction: obj({
     cardName: str('卡片名稱；比對順序：完全相同 → 忽略大小寫/空白的名稱或別名', { example: '玉山 Pi 卡' }),
     cardLastFour: str('（選填）卡號末四碼；名稱對不到時改用末四碼比對', { example: '1234' }),
@@ -345,6 +382,17 @@ EX.txn = {
   matchedEvents: [{ id: 12, title: '玉山 Pi 卡 LINE Pay 5%', cashbackPercent: '5.000', cashbackFixed: null, rewardType: 'cash', maxReward: '300.00', estimatedReward: 64, matchedKeyword: null }],
   createdAt: '2026-11-15T05:05:01.000Z', updatedAt: '2026-11-15T05:05:01.000Z'
 };
+EX.reward = {
+  hasReward: true, amount: 64, unit: 'cash', unitLabel: '現金',
+  totals: [{ unit: 'cash', unitLabel: '現金', amount: 64 }],
+  eventCount: 1, eventsText: '玉山 Pi 卡 LINE Pay 5%', text: '這筆回饋 現金 64 元（玉山 Pi 卡 LINE Pay 5%）',
+  events: [{
+    eventId: 12, title: '玉山 Pi 卡 LINE Pay 5%', rewardType: 'cash', unitLabel: '現金', reward: 64, status: 'earned',
+    cycleStart: '2026-11-01', cycleEnd: '2026-11-30', cycleReward: 250, cap: 300, capReached: false, remainingReward: 50,
+    thresholdMet: true, remainingToThreshold: 0, needsRegistration: false
+  }]
+};
+EX.ingestedTxn = { ...EX.txn, reward: EX.reward };
 EX.card = { id: 1, name: '玉山 Pi 卡', kind: 'credit', issuer: '玉山銀行', lastFour: '1234', hasPan: true, network: 'jcb', imageUrl: null, color: 'hsl(210,70%,55%)', aliases: 'Pi卡\n玉山Pi拍錢包信用卡', note: null, transactionCount: 42, eventCount: 3 };
 EX.pm = { id: 3, name: 'LINE Pay', imageUrl: null, color: 'hsl(140,70%,55%)', aliases: 'LINEPAY', note: null, transactionCount: 18, eventCount: 2 };
 EX.point = { id: 4, name: '全聯福利點', issuer: '全聯', imageUrl: null, color: 'hsl(20,70%,55%)', currentBalance: 1350, valuePerPoint: 1, value: 1350, note: null, monthEarned: 120, monthSpent: 0, nextExpiry: { id: 9, amount: 215, expiryDate: '2026-12-31', daysLeft: 46 } };
@@ -574,35 +622,39 @@ function buildPaths() {
     description: '記帳系統每發生一筆交易就呼叫一次，系統會自動累計各回饋活動當期消費。\n\n'
       + '- **卡片對應**：cardName 完全相同 → 忽略大小寫/空白後比對名稱與「別名」 → cardLastFour 末四碼。\n'
       + '- **冪等**：帶 externalRef 時，重送同一筆會回 **200** 與原紀錄，不會重複建立；網路逾時可放心重試。\n'
-      + '- **回應**會附上 matchedEvents（這筆會計入哪些活動）。',
+      + '- **回應**會附上 matchedEvents（這筆會計入哪些活動）與 **reward**（這筆實際拿到多少回饋，已套用本期上限與門檻、多個活動自動加總）：'
+      + '`reward.hasReward` 有沒有回饋、`reward.amount` 數量、`reward.unit` / `reward.unitLabel` 單位（現金 / 點數）、'
+      + '`reward.eventsText` 回饋活動、`reward.text` 一行說明（例如「這筆回饋 現金 64 元（玉山 Pi 卡 LINE Pay 5%）」）。'
+      + '同時有現金與點數時 amount 為 null、unit 為 mixed，請看 `reward.totals`。',
     body: ref('IngestTransaction'),
     bodyExample: { cardName: '玉山 Pi 卡', paymentMethodName: 'LINE Pay', amount: 1280, transactionAt: '2026-11-15T13:05:00+08:00', note: '全聯 信義店', latitude: 25.033, longitude: 121.5654, externalRef: 'ledger-8831' },
-    response: ref('Transaction'), example: EX.txn, responseDescription: '201 新增成功；200 代表 externalRef 已存在（回傳原紀錄）',
+    response: ref('IngestedTransaction'), example: EX.ingestedTxn, responseDescription: '201 新增成功；200 代表 externalRef 已存在（回傳原紀錄）',
     errors: ingestErrors
   }));
   add('/api/ingest/card-transactions/batch', 'post', op({
     tag: '外部串接：回報交易', auth: 'apiKey',
     summary: '批次回報交易（最多 200 筆）',
-    description: '一次回報多筆（例如補登歷史資料）。每筆獨立處理，單筆失敗不影響其他筆；用 results[].status 判斷每筆結果。',
+    description: '一次回報多筆（例如補登歷史資料）。每筆獨立處理，單筆失敗不影響其他筆；用 results[].status 判斷每筆結果。'
+      + '成功（created / duplicate）的每筆附 reward，格式同單筆回報；全部寫入後才計算，所以結果與 transactions 的排列順序無關，只看交易時間。',
     body: obj({ transactions: arr(ref('IngestTransaction')) }, ['transactions']),
     bodyExample: { transactions: [{ cardName: '玉山 Pi 卡', amount: 1280, transactionAt: '2026-11-15T13:05:00+08:00', note: '全聯', externalRef: 'ledger-8831' }, { cardName: '不存在的卡', amount: 50, externalRef: 'ledger-8832' }] },
     response: obj({
       created: int('新增筆數'), duplicates: int('externalRef 已存在而略過的筆數'), errors: int('失敗筆數'),
-      results: arr(obj({ index: int('對應 transactions 陣列索引'), status: str('created / duplicate / error'), id: int('交易 ID'), externalRef: nullable(str('externalRef')), error: str('錯誤代碼'), message: str('錯誤說明') }))
+      results: arr(obj({ index: int('對應 transactions 陣列索引'), status: str('created / duplicate / error'), id: int('交易 ID'), externalRef: nullable(str('externalRef')), reward: ref('TransactionReward'), error: str('錯誤代碼'), message: str('錯誤說明') }))
     }),
-    example: { created: 1, duplicates: 0, errors: 1, results: [{ index: 0, status: 'created', id: 501, externalRef: 'ledger-8831' }, { index: 1, status: 'error', error: 'CARD_NOT_FOUND', message: '找不到名稱為「不存在的卡」的卡片…', knownCards: ['玉山 Pi 卡'] }] },
+    example: { created: 1, duplicates: 0, errors: 1, results: [{ index: 0, status: 'created', id: 501, externalRef: 'ledger-8831', reward: EX.reward }, { index: 1, status: 'error', error: 'CARD_NOT_FOUND', message: '找不到名稱為「不存在的卡」的卡片…', knownCards: ['玉山 Pi 卡'] }] },
     errors: [[400, 'TRANSACTIONS_REQUIRED', 'body 不是 { transactions: [...] }'], [413, 'BATCH_TOO_LARGE', '超過 200 筆']]
   }));
   const refParam = pathParam('externalRef', '回報時帶的 externalRef（URL encode）');
   add('/api/ingest/card-transactions/{externalRef}', 'get', op({
-    tag: '外部串接：回報交易', auth: 'apiKey', summary: '依 externalRef 查詢交易', description: '確認某筆是否已回報成功。',
-    params: [refParam], response: ref('Transaction'), example: EX.txn, errors: [[404, 'NOT_FOUND', '查無此 externalRef']]
+    tag: '外部串接：回報交易', auth: 'apiKey', summary: '依 externalRef 查詢交易', description: '確認某筆是否已回報成功；附 reward（這筆目前拿到多少回饋，格式同回報 API）。',
+    params: [refParam], response: ref('IngestedTransaction'), example: EX.ingestedTxn, errors: [[404, 'NOT_FOUND', '查無此 externalRef']]
   }));
   add('/api/ingest/card-transactions/{externalRef}', 'put', op({
     tag: '外部串接：回報交易', auth: 'apiKey', summary: '依 externalRef 更新交易',
-    description: '部分更新：只會修改 body 有帶的欄位（例如記帳系統修正了金額或商家）。欄位定義同回報 API。',
+    description: '部分更新：只會修改 body 有帶的欄位（例如記帳系統修正了金額或商家）。欄位定義同回報 API；回應的 reward 依修改後的內容重算。',
     params: [refParam], body: ref('IngestTransaction'), bodyExample: { amount: 1180, note: '全聯 信義店（修正）' },
-    response: ref('Transaction'), example: EX.txn, errors: [[404, 'NOT_FOUND', '查無此 externalRef']].concat(ingestErrors.slice(1))
+    response: ref('IngestedTransaction'), example: EX.ingestedTxn, errors: [[404, 'NOT_FOUND', '查無此 externalRef']].concat(ingestErrors.slice(1))
   }));
   add('/api/ingest/card-transactions/{externalRef}', 'delete', op({
     tag: '外部串接：回報交易', auth: 'apiKey', summary: '依 externalRef 刪除交易',
