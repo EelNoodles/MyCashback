@@ -12,6 +12,7 @@ const PaymentMethod = require('./PaymentMethod')(sequelize, DataTypes);
 const EventCard = require('./EventCard')(sequelize, DataTypes);
 const EventPaymentMethod = require('./EventPaymentMethod')(sequelize, DataTypes);
 const PointExpiry = require('./PointExpiry')(sequelize, DataTypes);
+const PointExpiryUsage = require('./PointExpiryUsage')(sequelize, DataTypes);
 const FcmToken = require('./FcmToken')(sequelize, DataTypes);
 const AiApiKey = require('./AiApiKey')(sequelize, DataTypes);
 const CardTransaction = require('./CardTransaction')(sequelize, DataTypes);
@@ -40,6 +41,10 @@ PointHistory.belongsTo(Point, { foreignKey: 'pointId', as: 'point' });
 // Point 1 -> N PointExpiry
 Point.hasMany(PointExpiry, { foreignKey: 'pointId', as: 'expiries', onDelete: 'CASCADE' });
 PointExpiry.belongsTo(Point, { foreignKey: 'pointId', as: 'point' });
+
+// PointExpiry 1 -> N PointExpiryUsage (partial uses of an expiring batch)
+PointExpiry.hasMany(PointExpiryUsage, { foreignKey: 'expiryId', as: 'usages', onDelete: 'CASCADE' });
+PointExpiryUsage.belongsTo(PointExpiry, { foreignKey: 'expiryId', as: 'expiry' });
 
 // User 1 -> N PointExpiry
 User.hasMany(PointExpiry, { foreignKey: 'userId', onDelete: 'CASCADE' });
@@ -108,6 +113,7 @@ module.exports = {
   Point,
   PointHistory,
   PointExpiry,
+  PointExpiryUsage,
   CashbackEvent,
   Card,
   PaymentMethod,

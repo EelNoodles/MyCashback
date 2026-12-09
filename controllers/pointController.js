@@ -3,7 +3,7 @@
 const path = require('path');
 const fs = require('fs');
 const { Op } = require('sequelize');
-const { sequelize, Point, PointHistory, PointExpiry } = require('../models');
+const { sequelize, Point, PointHistory, PointExpiry, PointExpiryUsage } = require('../models');
 const E = require('../services/rewardEngine');
 const V = require('../utils/validate');
 
@@ -14,6 +14,9 @@ function pickColorFromName(name) {
 }
 
 const round2 = (n) => Math.round(Number(n || 0) * 100) / 100;
+
+/** Points of an expiring batch not yet used. */
+const expiryRemaining = (x) => Math.max(0, round2(Number(x.amount) - Number(x.usedAmount || 0)));
 
 function removeUpload(imageUrl) {
   if (imageUrl && imageUrl.startsWith('/uploads/')) {
@@ -82,6 +85,21 @@ function pointToPublic(p, extra = {}) {
   };
 }
 
+/**
+ * IDs of opening-balance rows among `pointIds`: a point's first timeline row
+ * when it is a 'set' (e.g. the 初始建立 row). Its delta is the balance the
+ * point started with, not a change, so monthly stats leave it out.
+ */
+async function openingRowIds(pointIds) {
+  const firsts = await Promise.all(pointIds.map((pointId) => PointHistory.findOne({
+    where: { pointId },
+    attributes: ['id', 'changeType'],
+    order: [['occurredAt', 'ASC'], ['id', 'ASC']],
+    raw: true
+  })));
+  return new Set(firsts.filter((f) => f && f.changeType === 'set').map((f) => f.id));
+}
+
 /** Month earned / spent across all of a user's points (APP_TIMEZONE months). */
 async function monthFlows(userId, now = new Date()) {
   const start = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -96,15 +114,26 @@ async function monthFlows(userId, now = new Date()) {
   const byPoint = new Map();
   let earned = 0;
   let spent = 0;
-  // Only explicit earn / spend count; 'set' rows are balance corrections.
+  let adjusted = 0;
+  const opening = await openingRowIds([...new Set(rows.filter((r) => r.changeType === 'set').map((r) => r.pointId))]);
+  // earned / spent count only explicit earn / spend; 'set' rows are balance
+  // corrections, reported separately as `adjusted` and included in `net`.
   for (const r of rows) {
+    if (opening.has(r.id)) continue;
     const d = Number(r.delta);
-    const b = byPoint.get(r.pointId) || { earned: 0, spent: 0 };
+    const b = byPoint.get(r.pointId) || { earned: 0, spent: 0, adjusted: 0 };
     if (r.changeType === 'earn') { b.earned += d; earned += d; }
     if (r.changeType === 'spend') { b.spent += -d; spent += -d; }
+    if (r.changeType === 'set') { b.adjusted += d; adjusted += d; }
     byPoint.set(r.pointId, b);
   }
-  return { earned: round2(earned), spent: round2(spent), byPoint };
+  return {
+    earned: round2(earned),
+    spent: round2(spent),
+    adjusted: round2(adjusted),
+    net: round2(earned - spent + adjusted),
+    byPoint
+  };
 }
 
 exports.monthFlows = monthFlows;
@@ -120,18 +149,78 @@ exports.list = V.ah(async (req, res) => {
   const today = E.startOfDay(new Date());
   res.json(points.map((p) => {
     const next = expiries.find((x) => x.pointId === p.id);
-    const f = flows.byPoint.get(p.id) || { earned: 0, spent: 0 };
+    const f = flows.byPoint.get(p.id) || { earned: 0, spent: 0, adjusted: 0 };
     return pointToPublic(p, {
       monthEarned: round2(f.earned),
       monthSpent: round2(f.spent),
+      monthNet: round2(f.earned - f.spent + f.adjusted),
       nextExpiry: next ? {
         id: next.id,
         amount: Number(next.amount),
+        usedAmount: Number(next.usedAmount),
+        remaining: expiryRemaining(next),
         expiryDate: next.expiryDate,
         daysLeft: E.daysBetween(today, E.parseDateOnly(next.expiryDate))
       } : null
     });
   }));
+});
+
+// GET /api/points/summary — the stats strip at the top of the points page
+exports.summary = V.ah(async (req, res) => {
+  const userId = req.user.id;
+  const now = new Date();
+  const today = E.startOfDay(now);
+  const [points, expiries, flows] = await Promise.all([
+    Point.findAll({ where: { userId } }),
+    PointExpiry.findAll({
+      where: { userId, status: 'active', expiryDate: { [Op.lte]: E.formatDateOnly(E.addDays(today, 30)) } },
+      include: [{ model: Point, as: 'point', attributes: ['id', 'name', 'imageUrl'] }],
+      order: [['expiryDate', 'ASC'], ['id', 'ASC']]
+    }),
+    monthFlows(userId, now)
+  ]);
+
+  const valued = points.filter((p) => p.valuePerPoint != null);
+  const expiring = { within7: 0, within30: 0, overdue: 0, items: [] };
+  for (const x of expiries) {
+    const remaining = expiryRemaining(x);
+    if (remaining <= 0) continue;
+    const daysLeft = E.daysBetween(today, E.parseDateOnly(x.expiryDate));
+    if (daysLeft < 0) expiring.overdue += remaining;
+    else {
+      expiring.within30 += remaining;
+      if (daysLeft <= 7) expiring.within7 += remaining;
+    }
+    expiring.items.push({
+      expiryId: x.id,
+      pointId: x.pointId,
+      pointName: x.point ? x.point.name : null,
+      imageUrl: x.point ? x.point.imageUrl : null,
+      amount: Number(x.amount),
+      usedAmount: Number(x.usedAmount),
+      remaining,
+      expiryDate: x.expiryDate,
+      daysLeft
+    });
+  }
+  expiring.within7 = round2(expiring.within7);
+  expiring.within30 = round2(expiring.within30);
+  expiring.overdue = round2(expiring.overdue);
+
+  res.json({
+    pointCount: points.length,
+    totalBalance: round2(points.reduce((s, p) => s + Number(p.currentBalance), 0)),
+    totalValue: valued.length ? round2(valued.reduce((s, p) => s + Number(p.currentBalance) * Number(p.valuePerPoint), 0)) : null,
+    month: {
+      key: E.formatDateOnly(today).slice(0, 7),
+      earned: flows.earned,
+      spent: flows.spent,
+      adjusted: flows.adjusted,
+      net: flows.net
+    },
+    expiring
+  });
 });
 
 // GET /api/points/:id
@@ -204,6 +293,7 @@ exports.remove = V.ah(async (req, res) => {
   removeUpload(point.imageUrl);
   await sequelize.transaction(async (t) => {
     await PointHistory.destroy({ where: { pointId: point.id }, transaction: t });
+    await PointExpiryUsage.destroy({ where: { pointId: point.id }, transaction: t });
     await PointExpiry.destroy({ where: { pointId: point.id }, transaction: t });
     await point.destroy({ transaction: t });
   });
@@ -230,7 +320,9 @@ exports.listHistories = V.ah(async (req, res) => {
     order: [['occurredAt', 'DESC'], ['id', 'DESC']]
   });
   const buckets = new Map();
+  const first = histories[histories.length - 1];
   for (const h of histories) {
+    if (h === first && h.changeType === 'set') continue; // opening balance, not a change
     const key = monthKey(h.occurredAt);
     if (!buckets.has(key)) buckets.set(key, { period: key, earned: 0, spent: 0, net: 0 });
     const b = buckets.get(key);
@@ -307,6 +399,7 @@ exports.updateHistory = V.ah(async (req, res) => {
     if (c.occurredAt) h.occurredAt = c.occurredAt;
     if (V.has(c, 'note')) h.note = c.note;
     await h.save({ transaction: t });
+    await syncUsagesFromHistory(h, t);
     return recalcPoint(point.id, t);
   });
   const fresh = await PointHistory.findByPk(h.id);
@@ -319,6 +412,7 @@ exports.deleteHistory = V.ah(async (req, res) => {
   const h = await PointHistory.findOne({ where: { id: V.idParam(req.params.hid) || 0, pointId: point.id } });
   if (!h) throw V.httpError(404, 'HISTORY_NOT_FOUND', '找不到此筆紀錄');
   const balance = await sequelize.transaction(async (t) => {
+    await removeUsagesOfHistory(h.id, t);
     await h.destroy({ transaction: t });
     return recalcPoint(point.id, t);
   });
@@ -327,14 +421,87 @@ exports.deleteHistory = V.ah(async (req, res) => {
 
 // ---------- Expiries ----------
 
+function usageToPublic(u) {
+  const o = typeof u.toJSON === 'function' ? u.toJSON() : u;
+  return { ...o, amount: Number(o.amount) };
+}
+
 function expiryToPublic(x, today = E.startOfDay(new Date())) {
   const o = typeof x.toJSON === 'function' ? x.toJSON() : x;
-  return { ...o, amount: Number(o.amount), daysLeft: E.daysBetween(today, E.parseDateOnly(o.expiryDate)) };
+  const out = {
+    ...o,
+    amount: Number(o.amount),
+    usedAmount: Number(o.usedAmount || 0),
+    remaining: expiryRemaining(o),
+    daysLeft: E.daysBetween(today, E.parseDateOnly(o.expiryDate))
+  };
+  if (Array.isArray(o.usages)) out.usages = o.usages.map(usageToPublic);
+  return out;
+}
+
+const usagesInclude = () => ({ model: PointExpiryUsage, as: 'usages', separate: true, order: [['usedAt', 'ASC'], ['id', 'ASC']] });
+
+async function ownedExpiry(point, eid, opts = {}) {
+  const row = await PointExpiry.findOne({ where: { id: V.idParam(eid) || 0, pointId: point.id }, ...opts });
+  if (!row) throw V.httpError(404, 'EXPIRY_NOT_FOUND', '找不到此到期提醒');
+  return row;
+}
+
+/**
+ * Re-sums an expiry's usages into usedAmount. A batch that is used up is
+ * dismissed automatically; one that gets usage back (a use deleted or
+ * reduced) becomes active again.
+ */
+async function refreshExpiryUsage(expiryId, transaction) {
+  const expiry = await PointExpiry.findByPk(expiryId, { transaction });
+  if (!expiry) return null;
+  const before = Number(expiry.usedAmount);
+  const used = round2(await PointExpiryUsage.sum('amount', { where: { expiryId }, transaction }) || 0);
+  expiry.usedAmount = used;
+  if (expiryRemaining(expiry) <= 0) expiry.status = 'dismissed';
+  else if (used < before && expiry.status === 'dismissed') expiry.status = 'active';
+  if (expiry.changed()) await expiry.save({ transaction });
+  return expiry;
+}
+
+/** Throws unless `amount` fits in what the expiry has left (ignoring `excludeUsage`). */
+function assertFitsRemaining(expiry, amount, excludeUsage = 0) {
+  const left = round2(expiryRemaining(expiry) + Number(excludeUsage || 0));
+  if (amount > left + 0.001) {
+    throw V.httpError(400, 'USAGE_EXCEEDS_REMAINING', `這批到期點數只剩 ${left} 點可使用`, { remaining: left });
+  }
+}
+
+/** A spend history linked to an expiry usage was edited: keep the usage in step. */
+async function syncUsagesFromHistory(h, transaction) {
+  const usages = await PointExpiryUsage.findAll({ where: { historyId: h.id }, transaction });
+  for (const u of usages) {
+    if (h.changeType !== 'spend') {
+      // No longer a spend → it no longer uses the expiring batch.
+      await u.destroy({ transaction });
+    } else {
+      const amount = Math.abs(Number(h.delta));
+      const expiry = await PointExpiry.findByPk(u.expiryId, { transaction, lock: transaction.LOCK.UPDATE });
+      if (expiry) assertFitsRemaining(expiry, amount, u.amount);
+      u.amount = amount;
+      u.usedAt = h.occurredAt;
+      if (u.changed()) await u.save({ transaction });
+    }
+    await refreshExpiryUsage(u.expiryId, transaction);
+  }
+}
+
+async function removeUsagesOfHistory(historyId, transaction) {
+  const usages = await PointExpiryUsage.findAll({ where: { historyId }, transaction });
+  for (const u of usages) {
+    await u.destroy({ transaction });
+    await refreshExpiryUsage(u.expiryId, transaction);
+  }
 }
 
 exports.listExpiries = V.ah(async (req, res) => {
   const point = await ownedPoint(req.user.id, req.params.id);
-  const rows = await PointExpiry.findAll({ where: { pointId: point.id }, order: [['expiryDate', 'ASC']] });
+  const rows = await PointExpiry.findAll({ where: { pointId: point.id }, include: [usagesInclude()], order: [['expiryDate', 'ASC']] });
   res.json(rows.map((r) => expiryToPublic(r)));
 });
 
@@ -356,12 +523,14 @@ exports.addExpiry = V.ah(async (req, res) => {
 
 exports.updateExpiry = V.ah(async (req, res) => {
   const point = await ownedPoint(req.user.id, req.params.id);
-  const row = await PointExpiry.findOne({ where: { id: V.idParam(req.params.eid) || 0, pointId: point.id } });
-  if (!row) throw V.httpError(404, 'EXPIRY_NOT_FOUND', '找不到此到期提醒');
+  const row = await ownedExpiry(point, req.params.eid);
   const b = req.body || {};
   if (V.has(b, 'amount')) {
     const amount = V.numberOrNull(b.amount, 'amount', { min: 0.01, max: 1e12 });
     if (amount == null) throw V.httpError(400, 'INVALID_AMOUNT', '請輸入到期數量');
+    if (amount < Number(row.usedAmount)) {
+      throw V.httpError(400, 'AMOUNT_BELOW_USED', `已使用 ${Number(row.usedAmount)} 點，到期數量不能少於已使用的數量`);
+    }
     row.amount = amount;
   }
   if (V.has(b, 'expiryDate')) {
@@ -375,15 +544,85 @@ exports.updateExpiry = V.ah(async (req, res) => {
   }
   if (V.has(b, 'note')) row.note = V.trimOrNull(b.note, 500);
   await row.save();
-  res.json(expiryToPublic(row));
+  const fresh = await PointExpiry.findByPk(row.id, { include: [usagesInclude()] });
+  res.json(expiryToPublic(fresh));
 });
 
+// Deleting a reminder drops its usage log; spend records it created stay in
+// the timeline (the points were really used).
 exports.deleteExpiry = V.ah(async (req, res) => {
   const point = await ownedPoint(req.user.id, req.params.id);
-  const row = await PointExpiry.findOne({ where: { id: V.idParam(req.params.eid) || 0, pointId: point.id } });
-  if (!row) throw V.httpError(404, 'EXPIRY_NOT_FOUND', '找不到此到期提醒');
-  await row.destroy();
+  const row = await ownedExpiry(point, req.params.eid);
+  await sequelize.transaction(async (t) => {
+    await PointExpiryUsage.destroy({ where: { expiryId: row.id }, transaction: t });
+    await row.destroy({ transaction: t });
+  });
   res.json({ ok: true });
+});
+
+// POST /api/points/:id/expiries/:eid/usages
+//   body: { amount, usedAt?, note?, deductBalance? = true }
+// Records using part (or all) of an expiring batch. With deductBalance the
+// same amount is also recorded as a 'spend' in the point's timeline.
+exports.addExpiryUsage = V.ah(async (req, res) => {
+  const point = await ownedPoint(req.user.id, req.params.id);
+  const { id: expiryId } = await ownedExpiry(point, req.params.eid);
+  const b = req.body || {};
+  const amount = V.numberOrNull(b.amount, 'amount', { min: 0.01, max: 1e12 });
+  if (amount == null) throw V.httpError(400, 'INVALID_AMOUNT', '請輸入使用數量');
+  const usedAt = V.dateTimeOrNull(b.usedAt, 'usedAt') || new Date();
+  const note = V.trimOrNull(b.note, 500);
+  const deduct = !V.has(b, 'deductBalance') || V.bool(b.deductBalance);
+
+  let usageId;
+  const balance = await sequelize.transaction(async (t) => {
+    // Lock the batch so two quick submits can't both use the same remainder.
+    const expiry = await PointExpiry.findByPk(expiryId, { transaction: t, lock: t.LOCK.UPDATE });
+    assertFitsRemaining(expiry, amount);
+    let historyId = null;
+    if (deduct) {
+      const h = await PointHistory.create({
+        pointId: point.id,
+        changeType: 'spend',
+        delta: -amount,
+        balanceAfter: 0,
+        occurredAt: usedAt,
+        note: note || `使用到期點數（${expiry.expiryDate} 到期）`
+      }, { transaction: t });
+      historyId = h.id;
+    }
+    const u = await PointExpiryUsage.create({
+      expiryId: expiry.id, pointId: point.id, userId: req.user.id, amount, usedAt, historyId, note
+    }, { transaction: t });
+    usageId = u.id;
+    await refreshExpiryUsage(expiry.id, t);
+    return deduct ? recalcPoint(point.id, t) : Number(point.currentBalance);
+  });
+
+  const [usage, expiry] = await Promise.all([
+    PointExpiryUsage.findByPk(usageId),
+    PointExpiry.findByPk(expiryId, { include: [usagesInclude()] })
+  ]);
+  res.status(201).json({ ok: true, usage: usageToPublic(usage), expiry: expiryToPublic(expiry), currentBalance: balance });
+});
+
+// DELETE /api/points/:id/expiries/:eid/usages/:uid
+// Also removes the 'spend' record it created, so the balance comes back.
+exports.deleteExpiryUsage = V.ah(async (req, res) => {
+  const point = await ownedPoint(req.user.id, req.params.id);
+  const expiry = await ownedExpiry(point, req.params.eid);
+  const usage = await PointExpiryUsage.findOne({ where: { id: V.idParam(req.params.uid) || 0, expiryId: expiry.id } });
+  if (!usage) throw V.httpError(404, 'USAGE_NOT_FOUND', '找不到此筆使用紀錄');
+  const balance = await sequelize.transaction(async (t) => {
+    await usage.destroy({ transaction: t });
+    if (usage.historyId) {
+      await PointHistory.destroy({ where: { id: usage.historyId, pointId: point.id }, transaction: t });
+    }
+    await refreshExpiryUsage(expiry.id, t);
+    return usage.historyId ? recalcPoint(point.id, t) : Number(point.currentBalance);
+  });
+  const fresh = await PointExpiry.findByPk(expiry.id, { include: [usagesInclude()] });
+  res.json({ ok: true, expiry: expiryToPublic(fresh), currentBalance: balance });
 });
 
 // GET /api/expiries/alerts — every active expiry reminder across points
@@ -398,3 +637,4 @@ exports.listAlerts = V.ah(async (req, res) => {
 });
 
 exports.recalcPoint = recalcPoint;
+exports.expiryRemaining = expiryRemaining;

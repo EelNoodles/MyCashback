@@ -11,12 +11,36 @@
   </header>
 
   <main class="page">
-    <section class="card card-pad grid grid-cols-3 gap-3">
-      <div><div class="stat-label">總價值</div><div class="stat-value money" id="sumValue">—</div></div>
-      <div><div class="stat-label">本月獲得</div><div class="stat-value text-emerald-600 dark:text-emerald-400" id="sumEarned">—</div></div>
-      <div><div class="stat-label">本月使用</div><div class="stat-value text-rose-600 dark:text-rose-400" id="sumSpent">—</div></div>
+    <section class="card card-pad" aria-label="點數統計">
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <div class="stat-label">全部點數合計</div>
+          <div class="text-3xl font-extrabold tracking-tight money" id="sumBalance">—</div>
+          <div class="text-sm muted money" id="sumValue"></div>
+        </div>
+        <div class="shrink-0 text-right">
+          <div class="stat-label">本月增減</div>
+          <div class="stat-value money" id="sumNet">—</div>
+        </div>
+      </div>
+      <div class="mt-3 grid grid-cols-3 gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+        <div><div class="stat-label">本月獲得</div><div class="mt-0.5 font-bold money text-emerald-600 dark:text-emerald-400" id="sumEarned">—</div></div>
+        <div><div class="stat-label">本月使用</div><div class="mt-0.5 font-bold money text-rose-600 dark:text-rose-400" id="sumSpent">—</div></div>
+        <div><div class="stat-label">校正調整</div><div class="mt-0.5 font-bold money" id="sumAdjusted">—</div></div>
+      </div>
+      <div class="mt-3 grid grid-cols-2 gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+        <div><div class="stat-label">7 天內到期</div><div class="mt-0.5 font-bold money" id="sumExp7">—</div></div>
+        <div><div class="stat-label">30 天內到期</div><div class="mt-0.5 font-bold money" id="sumExp30">—</div></div>
+      </div>
     </section>
-    <div id="pointList" class="mt-3"></div>
+
+    <section id="expiringSection" hidden>
+      <h3 class="section-title"><span>需盡快使用</span><span class="text-xs font-normal normal-case muted" id="expiringMeta"></span></h3>
+      <div class="card overflow-hidden"><div class="list" id="expiringList"></div></div>
+    </section>
+
+    <h3 class="section-title"><span>我的點數</span><span class="text-xs font-normal normal-case muted" id="pointCount"></span></h3>
+    <div id="pointList"></div>
   </main>
 
   <!-- Point detail -->
@@ -93,6 +117,32 @@
         <button type="button" class="btn btn-danger !px-3" id="eDelete" hidden aria-label="刪除"><svg class="i"><use href="#i-trash"/></svg></button>
         <button type="button" class="btn btn-secondary flex-1" data-close>取消</button>
         <button type="submit" form="expiryForm" class="btn btn-primary flex-[2]">儲存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Expiry usage form (partial use of an expiring batch) -->
+  <div class="sheet-root" id="usageSheet" hidden role="dialog" aria-modal="true" aria-labelledby="uTitle">
+    <div class="sheet-backdrop" data-close></div>
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header"><h2 class="sheet-title" id="uTitle">使用到期點數</h2><button type="button" class="icon-btn" data-close aria-label="關閉"><svg class="i"><use href="#i-x"/></svg></button></div>
+      <form id="usageForm" class="sheet-body space-y-3" novalidate>
+        <input type="hidden" name="eid">
+        <div class="rounded-xl bg-slate-50 p-3 text-sm dark:bg-slate-800/60" id="uInfo"></div>
+        <label class="field"><span class="label">這次使用多少點 *</span><input name="amount" type="number" inputmode="decimal" min="0" step="0.01" class="input input-lg money" required></label>
+        <span class="hint" id="uHint"></span>
+        <label class="field"><span class="label">使用時間</span><input name="usedAt" type="datetime-local" class="input"></label>
+        <label class="field"><span class="label">備註</span><input name="note" class="input" maxlength="500" placeholder="例如：全聯折抵"></label>
+        <label class="check">
+          <input type="checkbox" name="deductBalance" checked>
+          <span><span class="block text-sm font-semibold">同時從點數餘額扣除</span><span class="hint">會在時間軸新增一筆「使用」紀錄；若已經另外記過這次使用，請取消勾選</span></span>
+        </label>
+        <div class="error-box" id="uError" hidden></div>
+      </form>
+      <div class="sheet-footer">
+        <button type="button" class="btn btn-secondary flex-1" data-close>取消</button>
+        <button type="submit" form="usageForm" class="btn btn-primary flex-[2]">儲存</button>
       </div>
     </div>
   </div>
