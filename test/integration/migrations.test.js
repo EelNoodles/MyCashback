@@ -22,6 +22,7 @@ test('migrations add missing columns to existing tables and backfill set rows', 
   await sequelize.query('ALTER TABLE cards DROP COLUMN aliases');
   await sequelize.query('ALTER TABLE cashback_events DROP COLUMN minimumSpendScope, DROP COLUMN requiresRegistration, DROP COLUMN registeredAt');
   await sequelize.query('ALTER TABLE point_histories DROP COLUMN targetBalance');
+  await sequelize.query('ALTER TABLE point_expiries DROP COLUMN usedAmount');
   const [u] = await sequelize.query("INSERT INTO users (firebaseUid, createdAt, updatedAt) VALUES ('m1', NOW(), NOW())");
   const [p] = await sequelize.query(`INSERT INTO points (userId, name, currentBalance, createdAt, updatedAt) VALUES (${u}, 'P', 500, NOW(), NOW())`);
   await sequelize.query(`INSERT INTO point_histories (pointId, changeType, delta, balanceAfter, occurredAt, createdAt, updatedAt) VALUES (${p}, 'set', 500, 500, NOW(), NOW(), NOW())`);
@@ -30,7 +31,7 @@ test('migrations add missing columns to existing tables and backfill set rows', 
   r = await runMigrations(sequelize, { log: quiet });
   assert.deepEqual(r.added.sort(), [
     'cards.aliases', 'cashback_events.minimumSpendScope', 'cashback_events.registeredAt',
-    'cashback_events.requiresRegistration', 'point_histories.targetBalance'
+    'cashback_events.requiresRegistration', 'point_expiries.usedAmount', 'point_histories.targetBalance'
   ]);
   assert.equal(r.backfilled.length, 1);
   const [[ev]] = await sequelize.query("SELECT minimumSpendScope, requiresRegistration FROM cashback_events WHERE title = 'old'");
@@ -38,6 +39,11 @@ test('migrations add missing columns to existing tables and backfill set rows', 
   assert.equal(Number(ev.requiresRegistration), 0);
   const [[h]] = await sequelize.query('SELECT targetBalance FROM point_histories');
   assert.equal(Number(h.targetBalance), 500);
+  const [[col]] = await sequelize.query(
+    "SELECT IS_NULLABLE AS n, COLUMN_DEFAULT AS d FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'point_expiries' AND COLUMN_NAME = 'usedAmount'"
+  );
+  assert.equal(col.n, 'NO');
+  assert.equal(Number(col.d), 0);
 
   // Idempotent.
   r = await runMigrations(sequelize, { log: quiet });

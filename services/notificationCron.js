@@ -21,7 +21,7 @@ const fmt = (n) => Number(n || 0).toLocaleString('zh-TW', { maximumFractionDigit
 function lineFor(a) {
   switch (a.type) {
     case 'point_expiring':
-      return a.daysLeft <= 7 ? `⏰ ${a.title} ${fmt(a.amount)} 點${a.daysLeft <= 0 ? '今天' : ` ${a.daysLeft} 天後`}到期` : null;
+      return a.daysLeft <= 7 ? `⏰ ${a.title} ${fmt(a.remaining ?? a.amount)} 點${a.daysLeft <= 0 ? '今天' : ` ${a.daysLeft} 天後`}到期` : null;
     case 'event_ending':
       return a.daysLeft <= 3 ? `🏁 ${a.title} 剩 ${a.daysLeft} 天${a.remainingReward > 0 ? `，還可拿 ${fmt(a.remainingReward)}` : ''}` : null;
     case 'cycle_ending':

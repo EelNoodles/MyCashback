@@ -440,6 +440,98 @@ test('points: a "set" entry keeps its stated balance when earlier rows change', 
   assert.equal(noDate.body.error, 'AMOUNT_AND_DATE_REQUIRED');
 });
 
+test('points: partial use of an expiring batch, linked spend records, summary', async (t) => {
+  if (!needDb(t)) return;
+  const p = await srv.post('/api/points', { name: '分次使用測試', currentBalance: 500, valuePerPoint: 0.5 });
+  assert.equal(p.status, 201, p.text);
+  const pid = p.body.id;
+  const ex = await srv.post(`/api/points/${pid}/expiries`, { amount: 128, expiryDate: dayOffset(3) });
+  assert.equal(ex.status, 201, ex.text);
+  const eid = ex.body.id;
+  assert.equal(ex.body.usedAmount, 0);
+  assert.equal(ex.body.remaining, 128);
+  const usages = `/api/points/${pid}/expiries/${eid}/usages`;
+
+  // 128 expiring, use 80 → 48 left; the balance drops via a linked spend row.
+  const u1 = await srv.post(usages, { amount: 80, note: '全聯折抵' });
+  assert.equal(u1.status, 201, u1.text);
+  assert.equal(u1.body.expiry.usedAmount, 80);
+  assert.equal(u1.body.expiry.remaining, 48);
+  assert.equal(u1.body.expiry.status, 'active');
+  assert.equal(u1.body.currentBalance, 420);
+  assert.ok(u1.body.usage.historyId);
+  const over = await srv.post(usages, { amount: 49 });
+  assert.equal(over.status, 400);
+  assert.equal(over.body.error, 'USAGE_EXCEEDS_REMAINING');
+  assert.equal((await srv.post(usages, {})).body.error, 'INVALID_AMOUNT');
+
+  let s = await srv.get('/api/points/summary');
+  assert.equal(s.status, 200, s.text);
+  const item = s.body.expiring.items.find((x) => x.expiryId === eid);
+  assert.equal(item.remaining, 48);
+  assert.equal(item.daysLeft, 3);
+  assert.ok(s.body.expiring.within7 >= 48);
+  const pts = (await srv.get('/api/points')).body;
+  assert.equal(s.body.pointCount, pts.length);
+  assert.equal(s.body.totalBalance, Math.round(pts.reduce((sum, x) => sum + x.currentBalance, 0) * 100) / 100);
+  assert.equal(s.body.month.net, Math.round((s.body.month.earned - s.body.month.spent + s.body.month.adjusted) * 100) / 100);
+  const mine = pts.find((x) => x.id === pid);
+  assert.equal(mine.nextExpiry.remaining, 48);
+  assert.equal(mine.monthNet, -80, 'the opening balance is not a change');
+
+  // Use the rest without touching the balance → the reminder closes itself.
+  const u2 = await srv.post(usages, { amount: 48, deductBalance: false });
+  assert.equal(u2.body.expiry.remaining, 0);
+  assert.equal(u2.body.expiry.status, 'dismissed');
+  assert.equal(u2.body.usage.historyId, null);
+  assert.equal(u2.body.currentBalance, 420);
+  let list = (await srv.get(`/api/points/${pid}/expiries`)).body;
+  assert.deepEqual(list[0].usages.map((u) => u.amount), [80, 48]);
+  s = await srv.get('/api/points/summary');
+  assert.ok(!s.body.expiring.items.some((x) => x.expiryId === eid));
+
+  // Editing the linked spend keeps the usage in step (and can't over-use).
+  const hbase = `/api/points/${pid}/histories`;
+  const tooMuch = await srv.put(`${hbase}/${u1.body.usage.historyId}`, { amount: 90 });
+  assert.equal(tooMuch.body.error, 'USAGE_EXCEEDS_REMAINING');
+  const ed = await srv.put(`${hbase}/${u1.body.usage.historyId}`, { amount: 70 });
+  assert.equal(ed.status, 200, ed.text);
+  assert.equal(ed.body.currentBalance, 430);
+  list = (await srv.get(`/api/points/${pid}/expiries`)).body;
+  assert.equal(list[0].usedAmount, 118);
+  assert.equal(list[0].status, 'active', 'gets usage back → active again');
+
+  // Deleting the linked spend removes the usage; deleting a usage removes its spend.
+  const dh = await srv.del(`${hbase}/${u1.body.usage.historyId}`);
+  assert.equal(dh.body.currentBalance, 500);
+  list = (await srv.get(`/api/points/${pid}/expiries`)).body;
+  assert.equal(list[0].usedAmount, 48);
+  assert.equal(list[0].usages.length, 1);
+  const u3 = await srv.post(usages, { amount: 30 });
+  assert.equal(u3.body.currentBalance, 470);
+  const du = await srv.del(`${usages}/${u3.body.usage.id}`);
+  assert.equal(du.status, 200, du.text);
+  assert.equal(du.body.currentBalance, 500);
+  assert.equal(du.body.expiry.usedAmount, 48);
+  const hs = (await srv.get(hbase)).body.histories;
+  assert.ok(!hs.some((h) => h.id === u3.body.usage.historyId));
+  assert.equal((await srv.del(`${usages}/999999`)).body.error, 'USAGE_NOT_FOUND');
+
+  // The reminder's amount can't drop below what was already used.
+  const below = await srv.put(`/api/points/${pid}/expiries/${eid}`, { amount: 40 });
+  assert.equal(below.body.error, 'AMOUNT_BELOW_USED');
+
+  // A balance correction reports its change from the previous entry.
+  const set = await srv.post(hbase, { changeType: 'set', amount: 450 });
+  assert.equal(set.body.history.delta, -50);
+  assert.equal(set.body.history.targetBalance, 450);
+
+  // Another user can't record usage on this batch.
+  assert.equal((await srv.post(usages, { amount: 1 }, { user: 'intruder' })).status, 404);
+
+  assert.equal((await srv.del(`/api/points/${pid}`)).status, 200);
+});
+
 test('dashboard summary: attention items and totals', async (t) => {
   if (!needDb(t)) return;
   await srv.post('/api/cashback', { title: '待登錄活動', startDate: dayOffset(-1), endDate: dayOffset(2), cashbackPercent: 2, maxReward: 100, cardIds: [ids.card2], requiresRegistration: true });

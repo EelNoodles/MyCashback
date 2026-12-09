@@ -109,10 +109,12 @@ async function buildSummary(userId, now = new Date()) {
     }
   }
   for (const x of expiries) {
+    const remaining = points.expiryRemaining(x);
+    if (remaining <= 0) continue;
     const daysLeft = E.daysBetween(today, E.parseDateOnly(x.expiryDate));
     attention.push({
       type: 'point_expiring', severity: daysLeft <= 7 ? 'high' : 'low', pointId: x.pointId, expiryId: x.id,
-      title: x.point ? x.point.name : '點數', amount: Number(x.amount), expiryDate: x.expiryDate, daysLeft
+      title: x.point ? x.point.name : '點數', amount: Number(x.amount), remaining, expiryDate: x.expiryDate, daysLeft
     });
   }
   const sevRank = { high: 0, medium: 1, low: 2 };
@@ -136,7 +138,7 @@ async function buildSummary(userId, now = new Date()) {
         value: vpp != null ? round2(balance * vpp) : null,
         monthEarned: round2(f.earned),
         monthSpent: round2(f.spent),
-        nextExpiry: next ? { amount: Number(next.amount), expiryDate: next.expiryDate, daysLeft: E.daysBetween(today, E.parseDateOnly(next.expiryDate)) } : null
+        nextExpiry: next ? { amount: Number(next.amount), remaining: points.expiryRemaining(next), expiryDate: next.expiryDate, daysLeft: E.daysBetween(today, E.parseDateOnly(next.expiryDate)) } : null
       };
     })
     .sort((a, b) => ((b.value ?? -1) - (a.value ?? -1)) || (b.currentBalance - a.currentBalance));

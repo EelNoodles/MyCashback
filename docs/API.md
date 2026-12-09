@@ -23,7 +23,7 @@
 - [回饋核對](#回饋核對)（5）
 - [交易紀錄](#交易紀錄)（7）
 - [API 金鑰](#api-金鑰)（4）
-- [點數](#點數)（14）
+- [點數](#點數)（17）
 - [卡片與支付方式](#卡片與支付方式)（9）
 - [AI](#ai)（8）
 - [推播](#推播)（2）
@@ -856,6 +856,7 @@ curl -X GET 'https://你的網域/api/external/recommend?amount=1000' \
         "monthSpent": 0,
         "nextExpiry": {
           "amount": 215,
+          "remaining": 135,
           "expiryDate": "2026-11-20",
           "daysLeft": 5
         }
@@ -887,6 +888,7 @@ curl -X GET 'https://你的網域/api/external/recommend?amount=1000' \
       "expiryId": 9,
       "title": "全聯福利點",
       "amount": 215,
+      "remaining": 135,
       "expiryDate": "2026-11-20",
       "daysLeft": 5
     }
@@ -1312,6 +1314,8 @@ curl -X GET 'https://你的網域/api/external/transactions' \
       "expiries": [
         {
           "amount": 215,
+          "usedAmount": 80,
+          "remaining": 135,
           "expiryDate": "2026-12-31",
           "note": null
         }
@@ -1402,6 +1406,7 @@ App 首頁一次取得所有統計與提醒（取代逐一抓取各點數歷史�
         "monthSpent": 0,
         "nextExpiry": {
           "amount": 215,
+          "remaining": 135,
           "expiryDate": "2026-11-20",
           "daysLeft": 5
         }
@@ -1433,6 +1438,7 @@ App 首頁一次取得所有統計與提醒（取代逐一抓取各點數歷史�
       "expiryId": 9,
       "title": "全聯福利點",
       "amount": 215,
+      "remaining": 135,
       "expiryDate": "2026-11-20",
       "daysLeft": 5
     }
@@ -3985,6 +3991,7 @@ curl -X DELETE 'https://你的網域/api/transactions/api-keys/1' \
 | `note` | string \| null | 備註 |
 | `monthEarned` | number | 本月獲得（列表時提供） |
 | `monthSpent` | number | 本月使用（列表時提供） |
+| `monthNet` | number | 本月淨增減 = 獲得 − 使用 ± 校正；建立點數時的初始餘額不算（列表時提供） |
 | `nextExpiry` | object \| null | 最近一筆啟用中的到期提醒（列表時提供） |
 
 ```json
@@ -4001,9 +4008,12 @@ curl -X DELETE 'https://你的網域/api/transactions/api-keys/1' \
     "note": null,
     "monthEarned": 120,
     "monthSpent": 0,
+    "monthNet": 120,
     "nextExpiry": {
       "id": 9,
       "amount": 215,
+      "usedAmount": 80,
+      "remaining": 135,
       "expiryDate": "2026-12-31",
       "daysLeft": 46
     }
@@ -4066,6 +4076,7 @@ curl -X GET 'https://你的網域/api/points' \
 | `note` | string \| null | 備註 |
 | `monthEarned` | number | 本月獲得（列表時提供） |
 | `monthSpent` | number | 本月使用（列表時提供） |
+| `monthNet` | number | 本月淨增減 = 獲得 − 使用 ± 校正；建立點數時的初始餘額不算（列表時提供） |
 | `nextExpiry` | object \| null | 最近一筆啟用中的到期提醒（列表時提供） |
 
 ```json
@@ -4081,9 +4092,12 @@ curl -X GET 'https://你的網域/api/points' \
   "note": null,
   "monthEarned": 120,
   "monthSpent": 0,
+  "monthNet": 120,
   "nextExpiry": {
     "id": 9,
     "amount": 215,
+    "usedAmount": 80,
+    "remaining": 135,
     "expiryDate": "2026-12-31",
     "daysLeft": 46
   }
@@ -4105,6 +4119,68 @@ curl -X POST 'https://你的網域/api/points' \
   -H 'Cookie: session=<登入後的 session cookie>' \
   -H 'Content-Type: application/json' \
   -d '{"name":"全聯福利點","issuer":"全聯","currentBalance":1230,"valuePerPoint":1}'
+```
+
+### `GET /api/points/summary` — 點數總覽統計
+
+**認證**：登入 Session
+
+全部點數合計、本月增減（獲得 / 使用 / 校正）與 30 天內需盡快使用的到期點數（已扣除分次使用的部分）。
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `pointCount` | integer | 點數種類 |
+| `totalBalance` | number | 全部點數餘額合計 |
+| `totalValue` | number \| null | 可換算的總價值（新台幣）；都沒設定換算時為 null |
+| `month` | object |  |
+| `expiring` | object |  |
+
+```json
+{
+  "pointCount": 3,
+  "totalBalance": 5230,
+  "totalValue": 2150,
+  "month": {
+    "key": "2026-11",
+    "earned": 160,
+    "spent": 80,
+    "adjusted": -12,
+    "net": 68
+  },
+  "expiring": {
+    "within7": 135,
+    "within30": 335,
+    "overdue": 0,
+    "items": [
+      {
+        "expiryId": 9,
+        "pointId": 4,
+        "pointName": "全聯福利點",
+        "imageUrl": null,
+        "amount": 215,
+        "usedAmount": 80,
+        "remaining": 135,
+        "expiryDate": "2026-11-20",
+        "daysLeft": 5
+      }
+    ]
+  }
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/points/summary' \
+  -H 'Cookie: session=<登入後的 session cookie>'
 ```
 
 ### `GET /api/points/{id}` — 取得單一點數
@@ -4132,6 +4208,7 @@ curl -X POST 'https://你的網域/api/points' \
 | `note` | string \| null | 備註 |
 | `monthEarned` | number | 本月獲得（列表時提供） |
 | `monthSpent` | number | 本月使用（列表時提供） |
+| `monthNet` | number | 本月淨增減 = 獲得 − 使用 ± 校正；建立點數時的初始餘額不算（列表時提供） |
 | `nextExpiry` | object \| null | 最近一筆啟用中的到期提醒（列表時提供） |
 
 ```json
@@ -4147,9 +4224,12 @@ curl -X POST 'https://你的網域/api/points' \
   "note": null,
   "monthEarned": 120,
   "monthSpent": 0,
+  "monthNet": 120,
   "nextExpiry": {
     "id": 9,
     "amount": 215,
+    "usedAmount": 80,
+    "remaining": 135,
     "expiryDate": "2026-12-31",
     "daysLeft": 46
   }
@@ -4215,6 +4295,7 @@ curl -X GET 'https://你的網域/api/points/1' \
 | `note` | string \| null | 備註 |
 | `monthEarned` | number | 本月獲得（列表時提供） |
 | `monthSpent` | number | 本月使用（列表時提供） |
+| `monthNet` | number | 本月淨增減 = 獲得 − 使用 ± 校正；建立點數時的初始餘額不算（列表時提供） |
 | `nextExpiry` | object \| null | 最近一筆啟用中的到期提醒（列表時提供） |
 
 ```json
@@ -4230,9 +4311,12 @@ curl -X GET 'https://你的網域/api/points/1' \
   "note": null,
   "monthEarned": 120,
   "monthSpent": 0,
+  "monthNet": 120,
   "nextExpiry": {
     "id": 9,
     "amount": 215,
+    "usedAmount": 80,
+    "remaining": 135,
     "expiryDate": "2026-12-31",
     "daysLeft": 46
   }
@@ -4325,9 +4409,12 @@ curl -X DELETE 'https://你的網域/api/points/1' \
     "note": null,
     "monthEarned": 120,
     "monthSpent": 0,
+    "monthNet": 120,
     "nextExpiry": {
       "id": 9,
       "amount": 215,
+      "usedAmount": 80,
+      "remaining": 135,
       "expiryDate": "2026-12-31",
       "daysLeft": 46
     }
@@ -4554,6 +4641,8 @@ curl -X DELETE 'https://你的網域/api/points/1/histories/1' \
 
 **認證**：登入 Session
 
+含已使用 / 剩餘數量與每次使用的歷程（usages）。
+
 **參數**
 
 | 名稱 | 位置 | 型別 | 說明 |
@@ -4566,11 +4655,14 @@ curl -X DELETE 'https://你的網域/api/points/1/histories/1' \
 | --- | --- | --- |
 | `id` | integer | 提醒 ID |
 | `pointId` | integer | 點數 ID |
-| `amount` | number | 到期數量 |
+| `amount` | number | 到期數量（原始） |
 | `expiryDate` | date | 到期日 |
-| `status` | string | active=提醒中；dismissed=已使用/解除（active / dismissed） |
+| `usedAmount` | number | 已使用（各次使用加總） |
+| `remaining` | number | 剩餘未使用 = amount − usedAmount |
+| `status` | string | active=提醒中；dismissed=已用完（自動）或手動解除（active / dismissed） |
 | `daysLeft` | integer | 距到期天數（負數=已過期） |
 | `note` | string \| null | 備註 |
+| `usages` | PointExpiryUsage[] |  |
 
 ```json
 [
@@ -4579,10 +4671,24 @@ curl -X DELETE 'https://你的網域/api/points/1/histories/1' \
     "pointId": 4,
     "userId": 1,
     "amount": 215,
+    "usedAmount": 80,
+    "remaining": 135,
     "expiryDate": "2026-12-31",
     "status": "active",
     "daysLeft": 46,
-    "note": null
+    "note": null,
+    "usages": [
+      {
+        "id": 31,
+        "expiryId": 9,
+        "pointId": 4,
+        "userId": 1,
+        "amount": 80,
+        "usedAt": "2026-11-15T05:00:00.000Z",
+        "historyId": 78,
+        "note": "全聯折抵"
+      }
+    ]
   }
 ]
 ```
@@ -4635,11 +4741,14 @@ curl -X GET 'https://你的網域/api/points/1/expiries' \
 | --- | --- | --- |
 | `id` | integer | 提醒 ID |
 | `pointId` | integer | 點數 ID |
-| `amount` | number | 到期數量 |
+| `amount` | number | 到期數量（原始） |
 | `expiryDate` | date | 到期日 |
-| `status` | string | active=提醒中；dismissed=已使用/解除（active / dismissed） |
+| `usedAmount` | number | 已使用（各次使用加總） |
+| `remaining` | number | 剩餘未使用 = amount − usedAmount |
+| `status` | string | active=提醒中；dismissed=已用完（自動）或手動解除（active / dismissed） |
 | `daysLeft` | integer | 距到期天數（負數=已過期） |
 | `note` | string \| null | 備註 |
+| `usages` | PointExpiryUsage[] |  |
 
 ```json
 {
@@ -4647,10 +4756,24 @@ curl -X GET 'https://你的網域/api/points/1/expiries' \
   "pointId": 4,
   "userId": 1,
   "amount": 215,
+  "usedAmount": 80,
+  "remaining": 135,
   "expiryDate": "2026-12-31",
   "status": "active",
   "daysLeft": 46,
-  "note": null
+  "note": null,
+  "usages": [
+    {
+      "id": 31,
+      "expiryId": 9,
+      "pointId": 4,
+      "userId": 1,
+      "amount": 80,
+      "usedAt": "2026-11-15T05:00:00.000Z",
+      "historyId": 78,
+      "note": "全聯折抵"
+    }
+  ]
 }
 ```
 
@@ -4703,11 +4826,14 @@ curl -X POST 'https://你的網域/api/points/1/expiries' \
 | --- | --- | --- |
 | `id` | integer | 提醒 ID |
 | `pointId` | integer | 點數 ID |
-| `amount` | number | 到期數量 |
+| `amount` | number | 到期數量（原始） |
 | `expiryDate` | date | 到期日 |
-| `status` | string | active=提醒中；dismissed=已使用/解除（active / dismissed） |
+| `usedAmount` | number | 已使用（各次使用加總） |
+| `remaining` | number | 剩餘未使用 = amount − usedAmount |
+| `status` | string | active=提醒中；dismissed=已用完（自動）或手動解除（active / dismissed） |
 | `daysLeft` | integer | 距到期天數（負數=已過期） |
 | `note` | string \| null | 備註 |
+| `usages` | PointExpiryUsage[] |  |
 
 ```json
 {
@@ -4715,10 +4841,24 @@ curl -X POST 'https://你的網域/api/points/1/expiries' \
   "pointId": 4,
   "userId": 1,
   "amount": 215,
+  "usedAmount": 80,
+  "remaining": 135,
   "expiryDate": "2026-12-31",
   "status": "dismissed",
   "daysLeft": 46,
-  "note": null
+  "note": null,
+  "usages": [
+    {
+      "id": 31,
+      "expiryId": 9,
+      "pointId": 4,
+      "userId": 1,
+      "amount": 80,
+      "usedAt": "2026-11-15T05:00:00.000Z",
+      "historyId": 78,
+      "note": "全聯折抵"
+    }
+  ]
 }
 ```
 
@@ -4727,6 +4867,7 @@ curl -X POST 'https://你的網域/api/points/1/expiries' \
 | HTTP | error | 說明 |
 | --- | --- | --- |
 | 400 | `INVALID_STATUS` | status 錯誤 |
+| 400 | `AMOUNT_BELOW_USED` | 到期數量少於已使用的數量 |
 | 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
 | 404 | `NOT_FOUND` | 找不到此點數 |
 | 404 | `EXPIRY_NOT_FOUND` | 找不到此提醒 |
@@ -4743,6 +4884,8 @@ curl -X PUT 'https://你的網域/api/points/1/expiries/1' \
 ### `DELETE /api/points/{id}/expiries/{eid}` — 刪除到期提醒
 
 **認證**：登入 Session
+
+一併刪除使用歷程；已建立的「使用」點數紀錄會保留在時間軸。
 
 **參數**
 
@@ -4778,6 +4921,162 @@ curl -X DELETE 'https://你的網域/api/points/1/expiries/1' \
   -H 'Cookie: session=<登入後的 session cookie>'
 ```
 
+### `POST /api/points/{id}/expiries/{eid}/usages` — 記錄使用到期點數（可分次）
+
+**認證**：登入 Session
+
+例如 128 點到期，先用 80 → 剩 48。deductBalance（預設 true）會同時在時間軸新增一筆 spend 紀錄並重算餘額；用完時提醒自動解除。
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `id` * | path | integer | 點數 ID |
+| `eid` * | path | integer | 到期提醒 ID |
+
+**Request body**（JSON）
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `amount` * | number | 這次使用的點數（不可超過剩餘） |
+| `usedAt` | datetime | 使用時間，預設現在 |
+| `note` | string \| null | 備註 |
+| `deductBalance` | boolean | 是否同時從餘額扣除，預設 true |
+
+```json
+{
+  "amount": 80,
+  "note": "全聯折抵"
+}
+```
+
+**回應 201**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `ok` | boolean | true |
+| `usage` | PointExpiryUsage |  |
+| `expiry` | PointExpiry |  |
+| `currentBalance` | number | 點數目前餘額 |
+
+```json
+{
+  "ok": true,
+  "usage": {
+    "id": 31,
+    "expiryId": 9,
+    "pointId": 4,
+    "userId": 1,
+    "amount": 80,
+    "usedAt": "2026-11-15T05:00:00.000Z",
+    "historyId": 78,
+    "note": "全聯折抵"
+  },
+  "expiry": {
+    "id": 9,
+    "pointId": 4,
+    "userId": 1,
+    "amount": 215,
+    "usedAmount": 80,
+    "remaining": 135,
+    "expiryDate": "2026-12-31",
+    "status": "active",
+    "daysLeft": 46,
+    "note": null,
+    "usages": [
+      {
+        "id": 31,
+        "expiryId": 9,
+        "pointId": 4,
+        "userId": 1,
+        "amount": 80,
+        "usedAt": "2026-11-15T05:00:00.000Z",
+        "historyId": 78,
+        "note": "全聯折抵"
+      }
+    ]
+  },
+  "currentBalance": 1270
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 400 | `INVALID_AMOUNT` | 數量錯誤 |
+| 400 | `USAGE_EXCEEDS_REMAINING` | 超過這批剩餘的點數 |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+| 404 | `NOT_FOUND` | 找不到此點數 |
+| 404 | `EXPIRY_NOT_FOUND` | 找不到此提醒 |
+
+**範例**
+
+```bash
+curl -X POST 'https://你的網域/api/points/1/expiries/1/usages' \
+  -H 'Cookie: session=<登入後的 session cookie>' \
+  -H 'Content-Type: application/json' \
+  -d '{"amount":80,"note":"全聯折抵"}'
+```
+
+### `DELETE /api/points/{id}/expiries/{eid}/usages/{uid}` — 刪除一筆使用紀錄
+
+**認證**：登入 Session
+
+連動建立的 spend 紀錄也會刪除（餘額加回）；提醒若因此還有剩餘會恢復啟用。
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `id` * | path | integer | 點數 ID |
+| `eid` * | path | integer | 到期提醒 ID |
+| `uid` * | path | integer | 使用紀錄 ID |
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `ok` | boolean | true |
+| `expiry` | PointExpiry |  |
+| `currentBalance` | number | 點數目前餘額 |
+
+```json
+{
+  "ok": true,
+  "expiry": {
+    "id": 9,
+    "pointId": 4,
+    "userId": 1,
+    "amount": 215,
+    "usedAmount": 0,
+    "remaining": 215,
+    "expiryDate": "2026-12-31",
+    "status": "active",
+    "daysLeft": 46,
+    "note": null,
+    "usages": []
+  },
+  "currentBalance": 1350
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+| 404 | `NOT_FOUND` | 找不到此點數 |
+| 404 | `EXPIRY_NOT_FOUND` | 找不到此提醒 |
+| 404 | `USAGE_NOT_FOUND` | 找不到此使用紀錄 |
+
+**範例**
+
+```bash
+curl -X DELETE 'https://你的網域/api/points/1/expiries/1/usages/1' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
+
 ### `GET /api/expiries/alerts` — 所有啟用中的到期提醒
 
 **認證**：登入 Session
@@ -4790,11 +5089,14 @@ curl -X DELETE 'https://你的網域/api/points/1/expiries/1' \
 | --- | --- | --- |
 | `id` | integer | 提醒 ID |
 | `pointId` | integer | 點數 ID |
-| `amount` | number | 到期數量 |
+| `amount` | number | 到期數量（原始） |
 | `expiryDate` | date | 到期日 |
-| `status` | string | active=提醒中；dismissed=已使用/解除（active / dismissed） |
+| `usedAmount` | number | 已使用（各次使用加總） |
+| `remaining` | number | 剩餘未使用 = amount − usedAmount |
+| `status` | string | active=提醒中；dismissed=已用完（自動）或手動解除（active / dismissed） |
 | `daysLeft` | integer | 距到期天數（負數=已過期） |
 | `note` | string \| null | 備註 |
+| `usages` | PointExpiryUsage[] |  |
 | `point` | object |  |
 
 ```json
@@ -4804,10 +5106,24 @@ curl -X DELETE 'https://你的網域/api/points/1/expiries/1' \
     "pointId": 4,
     "userId": 1,
     "amount": 215,
+    "usedAmount": 80,
+    "remaining": 135,
     "expiryDate": "2026-12-31",
     "status": "active",
     "daysLeft": 46,
     "note": null,
+    "usages": [
+      {
+        "id": 31,
+        "expiryId": 9,
+        "pointId": 4,
+        "userId": 1,
+        "amount": 80,
+        "usedAt": "2026-11-15T05:00:00.000Z",
+        "historyId": 78,
+        "note": "全聯折抵"
+      }
+    ],
     "point": {
       "id": 4,
       "name": "全聯福利點",

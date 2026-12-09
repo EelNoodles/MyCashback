@@ -188,6 +188,38 @@ test('points: record earned points and see the balance update', async (t) => {
   await page.context().close();
 });
 
+test('points: summary, and using part of an expiring batch from 需盡快使用', async (t) => {
+  const page = await phone(t);
+  if (!page) return;
+  // Own data: earlier tests resolve the seeded reminders.
+  const api = async (url, data) => (await page.request.post(BASE + url, { data })).json();
+  const p = await api('/api/points', { name: 'E2E 分次點數', currentBalance: 300 });
+  const exp = new Date(Date.now() + 3 * 86400000).toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
+  await api(`/api/points/${p.id}/expiries`, { amount: 128, expiryDate: exp });
+
+  await page.goto(BASE + '/points', { waitUntil: 'networkidle' });
+  await page.locator('#sumBalance').filter({ hasText: /\d/ }).waitFor();
+  const exp7 = () => page.locator('#sumExp7').textContent().then((x) => Number(x.replace(/[^\d.]/g, '')));
+  const before = await exp7();
+  assert.ok(before >= 128);
+  const row = page.locator('#expiringList .row', { hasText: 'E2E 分次點數' });
+  await row.locator('[data-quick-use]').click();
+  await page.locator('#usageSheet').waitFor({ state: 'visible' });
+  assert.equal(await page.inputValue('#usageForm [name=amount]'), '128', 'defaults to what is left');
+  await page.fill('#usageForm [name=amount]', '80');
+  assert.match(await page.locator('#uHint').textContent(), /還剩 48 點/);
+  await page.click('#usageSheet [type=submit]');
+  await page.locator('#pdExpiries', { hasText: '剩 48 點' }).waitFor();
+  assert.match(await page.locator('#pdExpiries').textContent(), /原 128 點，已用 80/);
+  await page.locator('#pdTimeline', { hasText: '使用到期點數' }).waitFor();
+  assert.equal(await page.locator('#pdBalance').textContent(), '220');
+  await page.click('#pointSheet .sheet-header [data-close]');
+  await page.waitForFunction((n) => Number(document.getElementById('sumExp7').textContent.replace(/[^\d.]/g, '')) === n - 80, before);
+  assert.deepEqual(page.errors, []);
+  await page.request.delete(`${BASE}/api/points/${p.id}`);
+  await page.context().close();
+});
+
 test('settings: create an API key and use it to report a transaction', async (t) => {
   const page = await phone(t);
   if (!page) return;

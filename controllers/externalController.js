@@ -151,7 +151,9 @@ exports.listPoints = V.ah(async (req, res) => {
         valuePerPoint: o.valuePerPoint,
         value: o.value,
         imageUrl: absoluteUrl(req, o.imageUrl),
-        expiries: expiries.filter((x) => x.pointId === p.id).map((x) => ({ amount: Number(x.amount), expiryDate: x.expiryDate, note: x.note }))
+        expiries: expiries.filter((x) => x.pointId === p.id).map((x) => ({
+          amount: Number(x.amount), usedAmount: Number(x.usedAmount), remaining: pointCtrl.expiryRemaining(x), expiryDate: x.expiryDate, note: x.note
+        }))
       };
     })
   });

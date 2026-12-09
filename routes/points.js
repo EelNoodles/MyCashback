@@ -29,6 +29,7 @@ const upload = multer({
 const router = express.Router();
 
 router.get('/', ctrl.list);
+router.get('/summary', ctrl.summary); // before '/:id'
 router.post('/', upload.single('image'), ctrl.create);
 router.get('/:id', ctrl.get);
 router.put('/:id', upload.single('image'), ctrl.update);
@@ -43,5 +44,7 @@ router.get('/:id/expiries', ctrl.listExpiries);
 router.post('/:id/expiries', ctrl.addExpiry);
 router.put('/:id/expiries/:eid', ctrl.updateExpiry);
 router.delete('/:id/expiries/:eid', ctrl.deleteExpiry);
+router.post('/:id/expiries/:eid/usages', ctrl.addExpiryUsage);
+router.delete('/:id/expiries/:eid/usages/:uid', ctrl.deleteExpiryUsage);
 
 module.exports = router;

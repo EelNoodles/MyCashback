@@ -40,7 +40,7 @@
     }),
     point_expiring: (a) => ({
       tone: a.daysLeft <= 7 ? 'rose' : 'slate', icon: 'star',
-      title: `${a.title} ${F.num(a.amount)} 點${a.daysLeft <= 0 ? '今天到期' : ` ${a.daysLeft} 天後到期`}`,
+      title: `${a.title} ${F.num(a.remaining ?? a.amount)} 點${a.daysLeft <= 0 ? '今天到期' : ` ${a.daysLeft} 天後到期`}`,
       sub: `到期日 ${F.date(a.expiryDate, { year: true })}`,
       action: `<button class="btn btn-tonal btn-xs" data-exp="${a.expiryId}" data-point="${a.pointId}">已使用</button>`,
       href: A.url('/points')
@@ -111,7 +111,7 @@
   function pointRow(p) {
     const exp = p.nextExpiry;
     const expBadge = exp
-      ? `<span class="badge ${exp.daysLeft <= 7 ? 'badge-rose' : 'badge-amber'}">${F.num(exp.amount)} 點${exp.daysLeft < 0 ? '已過期' : exp.daysLeft === 0 ? '今天到期' : ` ${exp.daysLeft} 天後到期`}</span>`
+      ? `<span class="badge ${exp.daysLeft <= 7 ? 'badge-rose' : 'badge-amber'}">${F.num(exp.remaining ?? exp.amount)} 點${exp.daysLeft < 0 ? '已過期' : exp.daysLeft === 0 ? '今天到期' : ` ${exp.daysLeft} 天後到期`}</span>`
       : '';
     const month = [p.monthEarned ? `<span class="text-emerald-600 dark:text-emerald-400">+${F.num(p.monthEarned)}</span>` : '', p.monthSpent ? `<span class="text-rose-600 dark:text-rose-400">−${F.num(p.monthSpent)}</span>` : ''].filter(Boolean).join(' ');
     return `<a href="${A.url(`/points?open=${p.id}`)}" class="row row-tap">
