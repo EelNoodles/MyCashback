@@ -6,28 +6,93 @@
 
   const KIND = { credit: '信用卡', debit: '金融卡', bank: '銀行帳戶', other: '其他' };
   const NET = { visa: 'VISA', mastercard: 'Mastercard', jcb: 'JCB', amex: 'AMEX', unionpay: '銀聯', other: '' };
-  const state = { cards: [], pms: [] };
+  const params = new URLSearchParams(location.search);
+  const state = { cards: [], pms: [], tab: params.get('tab') === 'pm' ? 'pm' : 'card', q: '' };
+  const aliasText = (x) => (x.aliases ? x.aliases.split('\n').join('、') : '');
+  const usage = (x) => `${x.eventCount} 個活動・${x.transactionCount} 筆交易`;
 
-  function cardVisual(c, { actions = true } = {}) {
-    return `<div class="credit-card credit-card--${esc(c.kind || 'credit')}">
-      ${c.imageUrl ? `<img class="credit-card__bg" src="${esc(A.asset(c.imageUrl))}" alt="">` : ''}
-      ${actions && c.hasPan ? `<button type="button" class="credit-card__copy" data-copy-pan="${c.id}" aria-label="複製卡號">${icon('copy', 'i-sm')}</button>` : ''}
+  /** Card face colour: same hue as the name's avatar, dark enough for white text. */
+  function faceStyle(name) {
+    const h = A.hashHue(name || '');
+    return `background:linear-gradient(135deg, hsl(${h},48%,36%), hsl(${(h + 40) % 360},55%,20%))`;
+  }
+
+  /** Full-size card face, used as the live preview in the form. */
+  function cardVisual(c) {
+    return `<div class="credit-card" style="${faceStyle(c.name)}">
+      ${c.imageSrc ? `<img class="credit-card__bg" src="${esc(c.imageSrc)}" alt="">` : ''}
       <div class="credit-card__content">
-        <div class="flex items-start justify-between text-[11px] font-medium opacity-90"><div><div class="opacity-70">${esc(KIND[c.kind] || '')}</div><div>${esc(c.issuer || '')}</div></div>${actions && c.hasPan ? '' : '<div class="credit-card__chip"></div>'}</div>
-        <div class="credit-card__number">•••• •••• •••• ${esc(c.lastFour || '••••')}</div>
+        <div class="flex items-start justify-between text-[11px] font-medium opacity-90"><div><div class="opacity-70">${esc(KIND[c.kind] || '')}</div><div>${esc(c.issuer || '')}</div></div><div class="credit-card__chip"></div></div>
+        <div class="credit-card__number">•••• ${esc(c.lastFour || '••••')}</div>
         <div class="flex items-end justify-between"><div class="credit-card__name">${esc(c.name || '卡片名稱')}</div><div class="text-[11px] font-bold tracking-wider">${esc(NET[c.network] || '')}</div></div>
       </div>
     </div>`;
   }
 
+  // Actions sit next to the tappable header, never inside it: a <button>
+  // nested in a <button> is split apart by the HTML parser.
+  function cardTile(c) {
+    const meta = [c.issuer, NET[c.network], c.lastFour ? `•••• ${c.lastFour}` : ''].filter(Boolean).map(esc).join('・');
+    const canStorePan = c.kind === 'credit' || c.kind === 'debit';
+    const pan = c.hasPan
+      ? `<button type="button" class="btn btn-tonal btn-sm" data-copy-pan="${c.id}">${icon('copy', 'i-sm')}複製卡號</button>`
+      : (canStorePan ? `<button type="button" class="btn btn-ghost btn-sm" data-add-pan="${c.id}">${icon('plus', 'i-sm')}存卡號</button>` : '');
+    return `<article class="card flex flex-col overflow-hidden">
+      <button type="button" class="row-tap flex w-full flex-1 items-center gap-3 p-3 text-left" data-card="${c.id}">
+        <span class="card-thumb" style="${faceStyle(c.name)}">${c.imageUrl ? `<img src="${esc(A.asset(c.imageUrl))}" alt="" loading="lazy">` : esc(NET[c.network] || '')}</span>
+        <span class="min-w-0 flex-1">
+          <span class="line-clamp-2 break-words text-[15px] font-semibold leading-snug">${esc(c.name)}</span>
+          ${meta ? `<span class="mt-0.5 block truncate text-[13px] muted">${meta}</span>` : ''}
+          ${c.aliases ? `<span class="block truncate text-[12px] faint">別名：${esc(aliasText(c))}</span>` : ''}
+        </span>
+      </button>
+      <div class="flex items-center gap-2 border-t border-slate-100 py-2 pl-3 pr-2 dark:border-slate-800">
+        <span class="min-w-0 flex-1 truncate text-[12px] muted">${usage(c)}</span>
+        ${pan}
+        <button type="button" class="btn btn-secondary btn-sm" data-card="${c.id}">${icon('pencil', 'i-sm')}編輯</button>
+      </div>
+    </article>`;
+  }
+
+  function pmRow(p) {
+    return `<button type="button" class="row row-tap w-full text-left" data-pm="${p.id}">${A.avatar(p.name, p.imageUrl)}
+      <span class="min-w-0 flex-1"><span class="line-clamp-2 break-words font-semibold">${esc(p.name)}</span><span class="block text-[12px] muted">${usage(p)}</span>${p.aliases ? `<span class="block truncate text-[12px] faint">別名：${esc(aliasText(p))}</span>` : ''}</span>
+      <span class="flex shrink-0 items-center gap-1 text-sm font-medium text-brand-600 dark:text-brand-400">${icon('pencil', 'i-sm')}編輯</span></button>`;
+  }
+
+  function matches(x) {
+    const q = state.q.toLowerCase();
+    return !q || [x.name, x.issuer, x.aliases, x.lastFour, x.note].some((v) => v && String(v).toLowerCase().includes(q));
+  }
+
   function render() {
-    $('cardGrid').innerHTML = state.cards.length
-      ? state.cards.map((c) => `<div><button type="button" class="block w-full text-left transition active:scale-[0.99]" data-card="${c.id}">${cardVisual(c)}</button>
-          <div class="mt-1.5 flex items-center justify-between px-1 text-[12px] muted"><span>${c.eventCount} 個活動・${c.transactionCount} 筆交易</span>${c.aliases ? `<span class="truncate">別名：${esc(c.aliases.split('\n').join('、'))}</span>` : ''}</div></div>`).join('')
-      : `<div class="card sm:col-span-2 lg:col-span-3">${A.emptyState('card', '還沒有卡片', '新增卡片後才能綁定活動與記錄交易', `<button class="btn btn-primary btn-sm" data-new-card>${icon('plus', 'i-sm')}新增卡片</button>`)}</div>`;
-    $('pmList').innerHTML = state.pms.length
-      ? `<div class="list">${state.pms.map((p) => `<button type="button" class="row row-tap w-full text-left" data-pm="${p.id}">${A.avatar(p.name, p.imageUrl)}<span class="min-w-0 flex-1"><span class="block font-semibold">${esc(p.name)}</span><span class="block truncate text-[12px] muted">${p.eventCount} 個活動・${p.transactionCount} 筆交易${p.aliases ? `・別名 ${esc(p.aliases.split('\n').join('、'))}` : ''}</span></span>${icon('chevron-right', 'i-sm faint')}</button>`).join('')}</div>`
-      : A.emptyState('wallet', '還沒有支付方式', 'LINE Pay、街口、全支付…', `<button class="btn btn-primary btn-sm" data-new-pm>${icon('plus', 'i-sm')}新增支付方式</button>`);
+    const isCard = state.tab === 'card';
+    const all = isCard ? state.cards : state.pms;
+    A.setPressed($('tabs'), '[data-tab]', state.tab, 'tab');
+    $('cardCount').textContent = state.cards.length ? ` ${state.cards.length}` : '';
+    $('pmCount').textContent = state.pms.length ? ` ${state.pms.length}` : '';
+    $('addLabel').textContent = isCard ? '新增卡片' : '新增支付';
+    $('cardList').hidden = !isCard;
+    $('pmList').hidden = isCard;
+    $('searchWrap').hidden = all.length < 5 && !state.q;
+
+    const list = all.filter(matches);
+    const none = `<div class="card">${A.emptyState('search', '找不到符合的項目', '換個關鍵字試試')}</div>`;
+    if (isCard) {
+      if (!all.length) $('cardList').innerHTML = `<div class="card mt-4">${A.emptyState('card', '還沒有卡片', '新增卡片後才能綁定活動與記錄交易', `<button class="btn btn-primary btn-sm" data-new-card>${icon('plus', 'i-sm')}新增卡片</button>`)}</div>`;
+      else if (!list.length) $('cardList').innerHTML = `<div class="mt-4">${none}</div>`;
+      else {
+        $('cardList').innerHTML = Object.keys(KIND).map((kind) => {
+          const group = list.filter((c) => c.kind === kind);
+          return group.length ? `<h2 class="section-title !mt-4"><span>${KIND[kind]}</span><span class="text-xs font-normal">${group.length}</span></h2>
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-2">${group.map(cardTile).join('')}</div>` : '';
+        }).join('');
+      }
+    } else if (!all.length) {
+      $('pmList').innerHTML = `<div class="card">${A.emptyState('wallet', '還沒有支付方式', 'LINE Pay、街口、全支付…', `<button class="btn btn-primary btn-sm" data-new-pm>${icon('plus', 'i-sm')}新增支付方式</button>`)}</div>`;
+    } else {
+      $('pmList').innerHTML = list.length ? `<div class="card overflow-hidden"><div class="list">${list.map(pmRow).join('')}</div></div>` : none;
+    }
   }
 
   async function load() {
@@ -37,34 +102,50 @@
       state.pms = pms;
       render();
     } catch (err) {
-      $('cardGrid').innerHTML = `<div class="card sm:col-span-2">${A.errorState(err)}</div>`;
+      $(state.tab === 'card' ? 'cardList' : 'pmList').innerHTML = `<div class="card mt-4">${A.errorState(err)}</div>`;
     }
   }
 
   // ─── Card form ───
   const cForm = $('cardForm');
+  let pickedImage = null; // object URL of a newly chosen file
   function preview() {
+    const saved = cForm.dataset.img && !cForm.removeImage.checked ? A.asset(cForm.dataset.img) : null;
     $('cardPreview').innerHTML = cardVisual({
       name: cForm.name.value, kind: cForm.kind.value, issuer: cForm.issuer.value, network: cForm.network.value,
-      lastFour: (cForm.pan.value.replace(/\D/g, '').slice(-4)) || (cForm.dataset.last4 || ''), imageUrl: cForm.dataset.img || null
-    }, { actions: false });
+      lastFour: cForm.pan.value.replace(/\D/g, '').slice(-4) || cForm.dataset.last4 || '', imageSrc: pickedImage || saved
+    });
   }
-  ['name', 'kind', 'issuer', 'network', 'pan'].forEach((n) => cForm[n].addEventListener('input', preview));
-  function openCard(c) {
+  function setPickedImage(file) {
+    if (pickedImage) URL.revokeObjectURL(pickedImage);
+    pickedImage = file ? URL.createObjectURL(file) : null;
+  }
+  ['name', 'kind', 'issuer', 'network', 'pan', 'removeImage'].forEach((n) => cForm[n].addEventListener('input', preview));
+  cForm.image.addEventListener('change', () => { setPickedImage(cForm.image.files[0]); preview(); });
+  function openCard(c, focusPan) {
     cForm.reset();
+    setPickedImage(null);
     A.showError($('cError'), '');
+    const hasPan = !!(c && c.hasPan);
     cForm.id.value = c ? c.id : '';
     cForm.dataset.last4 = c ? c.lastFour || '' : '';
     cForm.dataset.img = c ? c.imageUrl || '' : '';
     $('cTitle').textContent = c ? '編輯卡片' : '新增卡片';
     $('cDelete').hidden = !c;
-    $('removePanWrap').hidden = !(c && c.hasPan);
+    $('savedPan').hidden = !hasPan;
+    $('savedPanText').textContent = hasPan ? `•••• ${c.lastFour || ''}` : '';
+    $('panLabel').textContent = hasPan ? '更換卡號（留空＝不變更）' : '卡號';
+    $('removePanWrap').hidden = !hasPan;
     $('removeImgWrap').hidden = !(c && c.imageUrl);
-    $('panHint').textContent = c && c.hasPan ? '已儲存卡號（末四碼 ' + c.lastFour + '）；留空＝不變更' : '加密儲存，平常只顯示末四碼；可一鍵複製。外部回報時也能用末四碼對應。';
     if (c) ['name', 'kind', 'issuer', 'network', 'aliases', 'note'].forEach((n) => { cForm[n].value = c[n] || (n === 'kind' ? 'credit' : ''); });
     preview();
     A.sheet.open('cardSheet');
+    if (focusPan) {
+      cForm.pan.focus({ preventScroll: true });
+      cForm.pan.scrollIntoView({ block: 'center' });
+    }
   }
+  $('savedPanCopy').addEventListener('click', () => copyPan(cForm.id.value));
   cForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!cForm.name.value.trim()) { A.showError($('cError'), '請輸入名稱'); return; }
@@ -135,27 +216,53 @@
     } catch (err) { A.showError($('pError'), err.message); }
   });
 
-  // ─── Clicks ───
-  document.addEventListener('click', async (e) => {
-    const copy = e.target.closest('[data-copy-pan]');
-    if (copy) {
-      e.stopPropagation();
-      try {
-        const { pan } = await A.get(`/tags/cards/${copy.dataset.copyPan}/pan`);
-        await navigator.clipboard.writeText(pan);
-        A.toast(`已複製卡號（末四碼 ${pan.slice(-4)}）`);
-      } catch (err) { A.toast(err.status === 404 ? '此卡尚未儲存完整卡號' : '複製失敗：' + err.message, { type: 'error' }); }
-      return;
+  // ─── Copy card number ───
+  // The number is fetched on demand. Safari only allows clipboard writes
+  // started directly by the tap, so hand it a pending ClipboardItem instead
+  // of awaiting the request first.
+  async function copyPan(id) {
+    const request = A.get(`/tags/cards/${id}/pan`).then((r) => r.pan);
+    let written;
+    try {
+      written = window.ClipboardItem && navigator.clipboard.write
+        ? navigator.clipboard.write([new ClipboardItem({ 'text/plain': request.then((p) => new Blob([p], { type: 'text/plain' })) })])
+        : request.then((p) => navigator.clipboard.writeText(p));
+    } catch (err) { written = Promise.reject(err); }
+    const copied = written.then(() => true, () => false);
+    try {
+      const pan = await request;
+      if (await copied) A.toast(`已複製卡號（末四碼 ${pan.slice(-4)}）`);
+      else A.confirm(pan, { title: '無法自動複製，請長按卡號複製', okText: '完成' });
+    } catch (err) {
+      A.toast(err.status === 404 ? '此卡尚未儲存完整卡號' : '複製失敗：' + err.message, { type: 'error' });
     }
+  }
+
+  // ─── Clicks ───
+  document.addEventListener('click', (e) => {
+    const find = (list, id) => list.find((x) => x.id === Number(id));
+    const copy = e.target.closest('[data-copy-pan]');
+    if (copy) { copyPan(copy.dataset.copyPan); return; }
+    const add = e.target.closest('[data-add-pan]');
+    if (add) { openCard(find(state.cards, add.dataset.addPan), true); return; }
     const c = e.target.closest('[data-card]');
-    if (c) return openCard(state.cards.find((x) => x.id === Number(c.dataset.card)));
+    if (c) { openCard(find(state.cards, c.dataset.card)); return; }
     const p = e.target.closest('[data-pm]');
-    if (p) return openPm(state.pms.find((x) => x.id === Number(p.dataset.pm)));
+    if (p) { openPm(find(state.pms, p.dataset.pm)); return; }
     if (e.target.closest('[data-new-card]')) openCard(null);
     if (e.target.closest('[data-new-pm]')) openPm(null);
   });
-  $('newCardBtn').addEventListener('click', () => openCard(null));
-  $('newPmBtn').addEventListener('click', () => openPm(null));
+  $('addBtn').addEventListener('click', () => (state.tab === 'card' ? openCard(null) : openPm(null)));
+  $('tabs').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tab]');
+    if (!b) return;
+    state.tab = b.dataset.tab;
+    state.q = '';
+    $('qInput').value = '';
+    render();
+  });
+  $('qInput').addEventListener('input', () => { state.q = $('qInput').value.trim(); render(); });
 
+  A.setPressed($('tabs'), '[data-tab]', state.tab, 'tab');
   load();
 })();

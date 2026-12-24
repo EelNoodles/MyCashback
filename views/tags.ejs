@@ -4,19 +4,27 @@
 <body data-auth="1">
   <%- include('partials/nav', { active }) %>
   <header class="appbar">
-    <div class="appbar-inner">
+    <div class="appbar-inner max-w-5xl">
       <a href="<%= url('/settings') %>" class="icon-btn -ml-2 md:hidden" aria-label="返回設定"><svg class="i"><use href="#i-chevron-left"/></svg></a>
       <h1 class="appbar-title">卡片與支付方式</h1>
+      <button type="button" class="btn btn-primary btn-sm" id="addBtn"><svg class="i i-sm"><use href="#i-plus"/></svg><span id="addLabel">新增卡片</span></button>
     </div>
   </header>
 
   <main class="page page-wide">
-    <h2 class="section-title !mt-0"><span>卡片 / 帳戶</span><button type="button" id="newCardBtn">＋ 新增卡片</button></h2>
-    <div id="cardGrid" class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"></div>
-
-    <h2 class="section-title"><span>支付方式</span><button type="button" id="newPmBtn">＋ 新增支付</button></h2>
-    <div id="pmList" class="card overflow-hidden"></div>
-    <p class="mt-3 px-1 text-[12px] muted">「別名」讓外部記帳系統用不同寫法回報時也能對應到同一張卡 / 支付（例如「Pi卡」「玉山Pi拍錢包信用卡」）。</p>
+    <div class="flex flex-col gap-2 md:flex-row md:items-center">
+      <div class="seg md:w-80" id="tabs">
+        <button type="button" data-tab="card" aria-pressed="true">卡片 / 帳戶<span id="cardCount"></span></button>
+        <button type="button" data-tab="pm" aria-pressed="false">支付方式<span id="pmCount"></span></button>
+      </div>
+      <div class="input-icon md:flex-1" id="searchWrap" hidden>
+        <svg class="i"><use href="#i-search"/></svg>
+        <input id="qInput" class="input" type="search" placeholder="搜尋名稱、銀行、別名、末四碼" aria-label="搜尋" enterkeyhint="search">
+      </div>
+    </div>
+    <div id="cardList"></div>
+    <div id="pmList" class="mt-4" hidden></div>
+    <p class="mt-4 px-1 text-[12px] muted">「別名」讓外部記帳系統用不同寫法回報時也能對應到同一張卡 / 支付（例如「Pi卡」「玉山Pi拍錢包信用卡」）。</p>
   </main>
 
   <!-- Card form -->
@@ -27,19 +35,35 @@
       <div class="sheet-header"><h2 class="sheet-title" id="cTitle">新增卡片</h2><button type="button" class="icon-btn" data-close aria-label="關閉"><svg class="i"><use href="#i-x"/></svg></button></div>
       <form id="cardForm" class="sheet-body space-y-3" novalidate enctype="multipart/form-data">
         <input type="hidden" name="id">
-        <div id="cardPreview" class="mx-auto w-full max-w-[320px]"></div>
-        <label class="field"><span class="label">名稱 *</span><input name="name" class="input" maxlength="120" required placeholder="例如：玉山 Pi 卡"></label>
-        <div class="grid grid-cols-2 gap-2">
-          <label class="field"><span class="label">類型</span><select name="kind" class="select"><option value="credit">信用卡</option><option value="debit">金融卡</option><option value="bank">銀行帳戶</option><option value="other">其他</option></select></label>
-          <label class="field"><span class="label">卡片組織</span><select name="network" class="select"><option value="">未指定</option><option value="visa">VISA</option><option value="mastercard">Mastercard</option><option value="jcb">JCB</option><option value="amex">AMEX</option><option value="unionpay">銀聯</option><option value="other">其他</option></select></label>
-        </div>
-        <label class="field"><span class="label">發卡銀行</span><input name="issuer" class="input" maxlength="120"></label>
-        <label class="field"><span class="label">完整卡號（選填）</span><input name="pan" class="input font-mono tracking-wider" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="1234 5678 9012 3456"><span class="hint" id="panHint">加密儲存，平常只顯示末四碼；可一鍵複製。外部回報時也能用末四碼對應。</span></label>
-        <label class="check" id="removePanWrap" hidden><input type="checkbox" name="removePan" value="true"><span class="text-sm">刪除已儲存的完整卡號</span></label>
-        <label class="field"><span class="label">別名</span><textarea name="aliases" rows="2" class="textarea" placeholder="每行一個，例如&#10;Pi卡"></textarea></label>
-        <label class="field"><span class="label">卡面圖片</span><input name="image" type="file" accept="image/*" class="block w-full text-sm"></label>
-        <label class="check" id="removeImgWrap" hidden><input type="checkbox" name="removeImage" value="true"><span class="text-sm">移除卡面圖片</span></label>
-        <label class="field"><span class="label">備註</span><input name="note" class="input" maxlength="500"></label>
+        <div id="cardPreview" class="mx-auto w-full max-w-[260px]"></div>
+
+        <section class="form-section">
+          <h3 class="form-section-title">基本資料</h3>
+          <label class="field"><span class="label">名稱 *</span><input name="name" class="input" maxlength="120" required placeholder="例如：玉山 Pi 卡"></label>
+          <label class="field"><span class="label">銀行</span><input name="issuer" class="input" maxlength="120" placeholder="例如：玉山銀行"></label>
+          <div class="grid grid-cols-2 gap-2">
+            <label class="field"><span class="label">類型</span><select name="kind" class="select"><option value="credit">信用卡</option><option value="debit">金融卡</option><option value="bank">銀行帳戶</option><option value="other">其他</option></select></label>
+            <label class="field"><span class="label">卡片組織</span><select name="network" class="select"><option value="">未指定</option><option value="visa">VISA</option><option value="mastercard">Mastercard</option><option value="jcb">JCB</option><option value="amex">AMEX</option><option value="unionpay">銀聯</option><option value="other">其他</option></select></label>
+          </div>
+        </section>
+
+        <section class="form-section">
+          <h3 class="form-section-title">完整卡號（選填）</h3>
+          <div id="savedPan" class="flex items-center justify-between gap-2 rounded-xl bg-slate-50 py-2 pl-3.5 pr-2 dark:bg-slate-800/60" hidden>
+            <span class="font-mono text-sm" id="savedPanText"></span>
+            <button type="button" class="btn btn-tonal btn-sm" id="savedPanCopy"><svg class="i i-sm"><use href="#i-copy"/></svg>複製卡號</button>
+          </div>
+          <label class="field"><span class="label" id="panLabel">卡號</span><input name="pan" class="input font-mono tracking-wider" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="1234 5678 9012 3456"><span class="hint">加密儲存，平常只顯示末四碼；儲存後可在清單一鍵複製，外部回報也能用末四碼對應。</span></label>
+          <label class="check" id="removePanWrap" hidden><input type="checkbox" name="removePan" value="true"><span class="text-sm">刪除已儲存的完整卡號</span></label>
+        </section>
+
+        <section class="form-section">
+          <h3 class="form-section-title">其他</h3>
+          <label class="field"><span class="label">別名</span><textarea name="aliases" rows="2" class="textarea" placeholder="每行一個，例如&#10;Pi卡"></textarea></label>
+          <label class="field"><span class="label">卡面圖片</span><input name="image" type="file" accept="image/*" class="block w-full text-sm"></label>
+          <label class="check" id="removeImgWrap" hidden><input type="checkbox" name="removeImage" value="true"><span class="text-sm">移除卡面圖片</span></label>
+          <label class="field"><span class="label">備註</span><input name="note" class="input" maxlength="500"></label>
+        </section>
         <div class="error-box" id="cError" hidden></div>
       </form>
       <div class="sheet-footer">

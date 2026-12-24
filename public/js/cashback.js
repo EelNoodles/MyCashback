@@ -340,7 +340,7 @@
   function renderPickers() {
     const pick = (list, set, kind) => (list.length
       ? list.map((x) => `<button type="button" class="chip" data-pick="${kind}" data-id="${x.id}" aria-pressed="${set.has(x.id)}">${x.imageUrl ? `<img class="chip-img" src="${esc(A.asset(x.imageUrl))}" alt="">` : ''}${esc(x.name)}</button>`).join('')
-      : `<a class="text-sm text-brand-600 underline" href="${A.url('/tags')}">先新增${kind === 'card' ? '卡片' : '支付方式'}</a>`);
+      : `<a class="text-sm text-brand-600 underline" href="${A.url(kind === 'card' ? '/tags' : '/tags?tab=pm')}">先新增${kind === 'card' ? '卡片' : '支付方式'}</a>`);
     $('cardPick').innerHTML = pick(state.cards, state.form.cards, 'card');
     $('pmPick').innerHTML = pick(state.pms, state.form.pms, 'pm');
   }

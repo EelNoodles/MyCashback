@@ -206,15 +206,13 @@
     justify-content: space-between;
   }
   .credit-card::before { content: ''; position: absolute; top: -50%; right: -30%; width: 80%; height: 160%; border-radius: 50%; background: radial-gradient(ellipse, rgba(255,255,255,0.08) 0%, transparent 70%); pointer-events: none; }
-  .credit-card--debit { background: linear-gradient(135deg, #064e3b 0%, #022c22 55%, #065f46 100%); }
-  .credit-card--bank { background: linear-gradient(135deg, #312e81 0%, #1e1b4b 55%, #4338ca 100%); }
-  .credit-card--other { background: linear-gradient(135deg, #44403c 0%, #1c1917 55%, #57534e 100%); }
   .credit-card__bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.55; pointer-events: none; }
   .credit-card__content { position: relative; z-index: 1; display: flex; flex-direction: column; justify-content: space-between; height: 100%; }
   .credit-card__chip { width: 30px; height: 22px; border-radius: 4px; background: linear-gradient(135deg, #d4a044 0%, #f7dc6f 30%, #d4a044 60%, #c8a94e 100%); }
   .credit-card__number { font-family: ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing: 0.16em; font-size: 0.85rem; opacity: 0.95; }
   .credit-card__name { font-size: 0.8rem; font-weight: 700; letter-spacing: 0.04em; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .credit-card__copy { position: absolute; top: 10px; right: 10px; z-index: 2; width: 34px; height: 34px; display: grid; place-items: center; color: #fff; background: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.2); border-radius: 10px; backdrop-filter: blur(4px); }
+  .card-thumb { @apply relative flex w-[76px] shrink-0 items-end justify-end overflow-hidden rounded-lg px-1.5 py-1 text-[9px] font-bold leading-none tracking-wide text-white; aspect-ratio: 85.6 / 53.98; }
+  .card-thumb img { @apply absolute inset-0 h-full w-full object-cover; }
 }
 
 @layer utilities {
