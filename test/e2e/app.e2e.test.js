@@ -56,7 +56,7 @@ async function phone(t, { dark = false, desktop = false, width = 390 } = {}) {
   return page;
 }
 
-const PAGES = ['/', '/recommend?amount=1000&merchant=全聯', '/cashback', '/cashback?tab=audit', '/transactions', '/points', '/settings', '/tags', '/developers', '/transactions/map'];
+const PAGES = ['/', '/recommend?amount=1000&merchant=全聯', '/cashback', '/cashback?tab=audit', '/transactions', '/points', '/settings', '/tags', '/tags?tab=pm', '/developers', '/transactions/map'];
 
 /**
  * Elements sticking out past the layout width. Measured by rect so neither a
@@ -217,6 +217,49 @@ test('points: summary, and using part of an expiring batch from 需盡快使用'
   await page.waitForFunction((n) => Number(document.getElementById('sumExp7').textContent.replace(/[^\d.]/g, '')) === n - 80, before);
   assert.deepEqual(page.errors, []);
   await page.request.delete(`${BASE}/api/points/${p.id}`);
+  await page.context().close();
+});
+
+test('cards: tiles stay intact, copy the full number, search and edit', async (t) => {
+  const page = await phone(t);
+  if (!page) return;
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE });
+  await page.goto(BASE + '/tags', { waitUntil: 'networkidle' });
+  const tile = page.locator('#cardList article', { hasText: '玉山 Pi 卡' });
+  // A card with a stored number keeps its name and both actions inside its own tile.
+  assert.match(await tile.textContent(), /玉山銀行・JCB・•••• 3333/);
+  assert.equal(await page.locator('button button').count(), 0);
+  const box = await tile.boundingBox();
+  for (const sel of ['.line-clamp-2', '[data-copy-pan]', 'text=編輯']) {
+    const b = await tile.locator(sel).first().boundingBox();
+    assert.ok(b.x >= box.x && b.y >= box.y && b.x + b.width <= box.x + box.width && b.y + b.height <= box.y + box.height, `${sel} inside its tile`);
+  }
+  await tile.locator('[data-copy-pan]').click();
+  await page.locator('.toast', { hasText: '已複製卡號' }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '3560111122223333');
+  assert.equal(await page.locator('#cardSheet').isVisible(), false, 'copying does not open the editor');
+
+  await page.fill('#qInput', '3333');
+  assert.equal(await page.locator('#cardList article').count(), 1);
+  await tile.locator('text=編輯').click();
+  assert.match(await page.locator('#savedPanText').textContent(), /3333/);
+  await page.fill('#cardForm [name=note]', 'E2E 備註');
+  await page.click('#cardSheet [type=submit]');
+  await page.locator('.toast', { hasText: '已更新卡片' }).waitFor();
+  assert.equal(await tile.locator('[data-copy-pan]').count(), 1, 'an empty number field keeps the stored one');
+
+  // Clipboard refused → the number is shown so it can still be copied by hand.
+  await page.evaluate(() => {
+    navigator.clipboard.write = () => Promise.reject(new Error('denied'));
+  });
+  await tile.locator('[data-copy-pan]').click();
+  await page.locator('#confirmSheet', { hasText: '3560111122223333' }).waitFor();
+  await page.click('#confirmSheet [data-act="ok"]');
+
+  await page.click('#tabs [data-tab="pm"]');
+  await page.locator('[data-pm]', { hasText: 'LINE Pay' }).click();
+  assert.equal(await page.inputValue('#pmForm [name=name]'), 'LINE Pay');
+  assert.deepEqual(page.errors, []);
   await page.context().close();
 });
 
