@@ -16,5 +16,6 @@ router.get('/recommend', ctrl.recommend);
 router.get('/summary', ctrl.summary);
 router.get('/transactions', ctrl.listTransactions);
 router.get('/points', ctrl.listPoints);
+router.get('/perks', ctrl.listPerks);
 
 module.exports = router;

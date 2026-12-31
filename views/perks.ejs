@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head><%- include('partials/head') %></head>
+<body data-auth="1">
+  <%- include('partials/nav', { active }) %>
+  <header class="appbar">
+    <div class="appbar-inner">
+      <h1 class="appbar-title">卡片權益</h1>
+      <%- include('partials/cards-link') %>
+      <button type="button" class="icon-btn" id="syncBtn" aria-label="行事曆與同步" title="行事曆與同步"><svg class="i"><use href="#i-calendar"/></svg></button>
+      <button type="button" class="icon-btn icon-btn-primary" id="addBtn" aria-label="新增權益" title="新增權益"><svg class="i"><use href="#i-plus"/></svg></button>
+    </div>
+  </header>
+
+  <main class="page">
+    <nav class="seg" aria-label="回饋與權益">
+      <a href="<%= url('/cashback') %>">活動</a>
+      <a href="<%= url('/perks') %>" aria-current="page">權益</a>
+      <a href="<%= url('/cashback?tab=audit') %>">核對入帳</a>
+      <a href="<%= url('/cashback?tab=ai') %>">AI 問答</a>
+    </nav>
+
+    <div id="setup" class="mt-4 space-y-3"></div>
+    <div id="loading" class="mt-4"><div class="skeleton h-40"></div><div class="skeleton mt-3 h-24"></div></div>
+
+    <section id="awaitingSection" hidden>
+      <h2 class="section-title"><span>剛開放，有搶到嗎？</span></h2>
+      <div class="card overflow-hidden"><div class="list" id="awaitingList"></div></div>
+    </section>
+
+    <section id="openingSection" hidden>
+      <h2 class="section-title"><span>下一波開搶</span></h2>
+      <div id="openingList" class="space-y-3"></div>
+    </section>
+
+    <section id="pendingSection" hidden>
+      <h2 class="section-title"><span>搶到了，還沒用</span></h2>
+      <div class="card overflow-hidden"><div class="list" id="pendingList"></div></div>
+    </section>
+
+    <section id="spendSection" hidden>
+      <h2 class="section-title"><span>消費門檻</span></h2>
+      <div id="spendList" class="space-y-3"></div>
+      <p class="mt-2 px-1 text-[12px] muted">依你記錄的交易、以曆月估算。銀行看的是帳單週期，稅款、學費、電信等通常不算，請以銀行認定為準。</p>
+    </section>
+
+    <section id="allSection" hidden>
+      <h2 class="section-title"><span>全部權益</span><button type="button" id="moreBtn">從目錄加入</button></h2>
+      <div class="chips" id="cardChips"></div>
+      <div class="chips mt-2" id="catChips"></div>
+      <div class="card mt-3 overflow-hidden"><div class="list" id="perkList"></div></div>
+    </section>
+  </main>
+
+  <!-- Add / edit -->
+  <div class="sheet-root" id="formSheet" hidden role="dialog" aria-modal="true" aria-labelledby="fTitle">
+    <div class="sheet-backdrop" data-close></div>
+    <div class="sheet sheet-full">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header"><h2 class="sheet-title" id="fTitle">新增權益</h2><button type="button" class="icon-btn" data-close aria-label="關閉"><svg class="i"><use href="#i-x"/></svg></button></div>
+      <form id="perkForm" class="sheet-body space-y-3" novalidate>
+        <section class="form-section">
+          <h3 class="form-section-title">基本資料</h3>
+          <label class="field"><span class="label">權益名稱 *</span><input name="title" class="input" maxlength="160" required placeholder="例如：機場貴賓室免費"></label>
+          <div><span class="label">適用卡片</span><div class="flex flex-wrap gap-2" id="fCards"></div><span class="hint">選多張表示這些卡共用次數（例如同一家銀行按戶計算）。</span></div>
+          <div class="grid grid-cols-2 gap-2">
+            <label class="field"><span class="label">分類</span><select name="category" class="select"><% Object.entries(categories).forEach(function ([k, v]) { %><option value="<%= k %>"><%= v %></option><% }) %></select></label>
+            <label class="field"><span class="label">由誰提供</span><select name="provider" class="select"><option value="network">發卡組織</option><option value="bank">發卡銀行</option></select></label>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <label class="field"><span class="label">開始日</span><input type="date" name="startDate" class="input"></label>
+            <label class="field"><span class="label">結束日</span><input type="date" name="endDate" class="input"></label>
+          </div>
+        </section>
+
+        <section class="form-section">
+          <h3 class="form-section-title">開放登錄時間</h3>
+          <select name="openType" class="select" aria-label="開放方式">
+            <option value="none">不用搶，隨時可用</option>
+            <option value="monthly">每月固定日期</option>
+            <option value="weekly">每週固定一天</option>
+            <option value="dates">只有指定日期</option>
+          </select>
+          <div class="grid grid-cols-2 gap-2" data-when="monthly weekly">
+            <label class="field" data-when="monthly"><span class="label">每月幾號</span><input name="days" class="input" inputmode="numeric" placeholder="1, 11, 21"></label>
+            <label class="field" data-when="weekly"><span class="label">星期</span><select name="weekday" class="select"><option value="1">週一</option><option value="2">週二</option><option value="3">週三</option><option value="4">週四</option><option value="5">週五</option><option value="6">週六</option><option value="7">週日</option></select></label>
+            <label class="field"><span class="label">幾點開放</span><input type="time" name="time" class="input" value="00:00"></label>
+            <label class="field"><span class="label">從哪天起</span><input type="date" name="from" class="input"></label>
+          </div>
+          <label class="field" data-when="monthly weekly dates"><span class="label" id="datesLabel">另外指定的時間</span><textarea name="dates" rows="2" class="textarea" placeholder="每行一個，例如&#10;2027-01-04 10:00"></textarea></label>
+          <div class="flex items-center gap-3" data-when="monthly weekly dates">
+            <label class="flex flex-1 items-center gap-3 text-sm font-medium"><input type="checkbox" name="remind" class="sr-only" checked><span class="switch"></span>開搶前推播</label>
+            <select name="remindMinutes" class="select !w-36" aria-label="提前多久"><option value="5">5 分鐘前</option><option value="10">10 分鐘前</option><option value="30">30 分鐘前</option><option value="60">1 小時前</option><option value="1440">1 天前</option></select>
+          </div>
+          <label class="check" data-when="monthly weekly dates"><input type="checkbox" name="useByRule" value="month_end"><span class="text-sm">搶到後當月底前要用完</span></label>
+        </section>
+
+        <section class="form-section">
+          <h3 class="form-section-title">次數與門檻</h3>
+          <div class="grid grid-cols-4 gap-2">
+            <label class="field"><span class="label">每日</span><input name="limit_day" class="input !px-2 text-center" type="number" inputmode="numeric" min="1" placeholder="不限"></label>
+            <label class="field"><span class="label">每月</span><input name="limit_month" class="input !px-2 text-center" type="number" inputmode="numeric" min="1" placeholder="不限"></label>
+            <label class="field"><span class="label">每年</span><input name="limit_year" class="input !px-2 text-center" type="number" inputmode="numeric" min="1" placeholder="不限"></label>
+            <label class="field"><span class="label">總共</span><input name="limit_total" class="input !px-2 text-center" type="number" inputmode="numeric" min="1" placeholder="不限"></label>
+          </div>
+          <div><span class="label">累計消費門檻（任一達成即可）</span>
+            <div class="space-y-2" id="spendRows"></div>
+            <button type="button" class="btn btn-ghost btn-sm mt-1" id="addSpend"><svg class="i i-sm"><use href="#i-plus"/></svg>加一條門檻</button>
+          </div>
+          <label class="field"><span class="label">其他使用條件</span><input name="threshold" class="input" maxlength="300" placeholder="例如：單筆機票滿 30,000 元"></label>
+          <label class="field"><span class="label">名額</span><input name="quota" class="input" maxlength="120" placeholder="例如：300 次/月"></label>
+        </section>
+
+        <section class="form-section">
+          <h3 class="form-section-title">說明與連結</h3>
+          <label class="field"><span class="label">事前準備</span><input name="prep" class="input" maxlength="500" placeholder="例如：先綁實體卡"></label>
+          <label class="field"><span class="label">說明</span><textarea name="detail" rows="3" class="textarea" maxlength="5000"></textarea></label>
+          <label class="field"><span class="label">登錄 / 預約網址</span><input name="bookUrl" type="url" class="input" placeholder="https://"></label>
+          <label class="field"><span class="label">資料來源網址</span><input name="sourceUrl" type="url" class="input" placeholder="https://"></label>
+          <label class="field"><span class="label">商家關鍵字</span><textarea name="keywords" rows="2" class="textarea" placeholder="每行一個，例如&#10;星巴克"></textarea><span class="hint">在「刷哪張」輸入這家店時會提醒你有這項權益。</span></label>
+          <label class="field"><span class="label">備註</span><input name="note" class="input" maxlength="500"></label>
+        </section>
+        <div class="error-box" id="fError" hidden></div>
+      </form>
+      <div class="sheet-footer">
+        <button type="button" class="btn btn-secondary flex-1" data-close>取消</button>
+        <button type="submit" form="perkForm" class="btn btn-primary flex-[2]">儲存</button>
+      </div>
+    </div>
+  </div>
+
+  <%- include('partials/footer') %>
+  <script src="<%= asset('/js/perks.js') %>"></script>
+</body>
+</html>

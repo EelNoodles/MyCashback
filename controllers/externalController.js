@@ -13,6 +13,8 @@ const cashback = require('./cashbackController');
 const txnCtrl = require('./transactionController');
 const dashboard = require('./dashboardController');
 const pointCtrl = require('./pointController');
+const perkCtrl = require('./perkController');
+const { tierLabel } = require('../services/cardTiers');
 
 /** Absolute URL for an uploaded image so external tools can fetch it directly. */
 function absoluteUrl(req, relPath) {
@@ -74,6 +76,8 @@ exports.listCardsSummary = V.ah(async (req, res) => {
       kind: card.kind,
       issuer: card.issuer,
       network: card.network,
+      tier: card.tier,
+      tierLabel: tierLabel(card.network, card.tier),
       lastFour: card.lastFour,
       color: card.color,
       imageUrl: absoluteUrl(req, card.imageUrl),
@@ -99,6 +103,7 @@ exports.recommend = V.ah(async (req, res) => {
     card: { ...o.card, imageUrl: absoluteUrl(req, o.card.imageUrl) },
     paymentMethod: o.paymentMethod ? { ...o.paymentMethod, imageUrl: absoluteUrl(req, o.paymentMethod.imageUrl) } : null
   }));
+  result.perks = result.perks.map((p) => ({ ...p, cards: p.cards.map((c) => c.name) }));
   const best = result.options[0];
   result.best = best && best.totalReward > 0
     ? {
@@ -155,5 +160,18 @@ exports.listPoints = V.ah(async (req, res) => {
         estimatedExpiries: upcoming.filter((x) => x.pointId === p.id && x.estimated).map((x) => ({ amount: x.amount, expiryDate: x.expiryDate }))
       };
     })
+  });
+});
+
+// GET /api/external/perks
+exports.listPerks = V.ah(async (req, res) => {
+  const o = await perkCtrl.overview(req.user.id);
+  const group = (g) => ({ openAt: g.openAt, perks: g.perks.map((p) => ({ id: p.id, title: p.title, quota: p.quota, prep: p.prep, cards: p.cards.map((c) => c.name), url: p.bookUrl || p.sourceUrl })) });
+  res.json({
+    generatedAt: o.generatedAt,
+    openings: o.openings.map(group),
+    awaitingResult: o.awaitingResult.map(group),
+    pending: o.pending.map((c) => ({ claimId: c.id, perkId: c.perkId, title: c.perk.title, claimedAt: c.claimedAt, useBy: c.useBy, daysLeft: c.daysLeft, note: c.note })),
+    perks: o.perks.map(perkCtrl.toExternal)
   });
 });

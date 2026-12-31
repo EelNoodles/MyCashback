@@ -7,6 +7,8 @@
     { key: 'points', href: '/points', label: '點數', icon: 'star' }
   ];
   const cur = typeof active !== 'undefined' ? active : '';
+  // 權益 lives under 回饋 on phones, where the tab bar has no room for a sixth entry.
+  const curTab = cur === 'perks' ? 'cashback' : cur;
 %>
 <%- include('icons') %>
 <nav class="topnav" aria-label="主選單">
@@ -19,13 +21,14 @@
       <a href="<%= url(t.href) %>" class="flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 <%= cur === t.key ? 'on' : '' %>"><svg class="i i-sm"><use href="#i-<%= t.icon %>"/></svg><%= t.label %></a>
     <% }) %>
     <div class="flex-1"></div>
+    <a href="<%= url('/perks') %>" class="flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 <%= cur === 'perks' ? 'on' : '' %>"><svg class="i i-sm"><use href="#i-ticket"/></svg>權益</a>
     <a href="<%= url('/tags') %>" class="flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 <%= cur === 'tags' ? 'on' : '' %>"><svg class="i i-sm"><use href="#i-card"/></svg>卡片</a>
     <a href="<%= url('/settings') %>" class="flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 <%= cur === 'settings' ? 'on' : '' %>"><svg class="i i-sm"><use href="#i-cog"/></svg>設定</a>
   </div>
 </nav>
 <nav class="tabbar" aria-label="主選單">
   <% tabs.forEach(function (t) { %>
-    <a href="<%= url(t.href) %>" class="tab <%= t.main ? 'tab-main' : '' %> <%= cur === t.key ? 'on' : '' %>" <%- cur === t.key ? 'aria-current="page"' : '' %>>
+    <a href="<%= url(t.href) %>" class="tab <%= t.main ? 'tab-main' : '' %> <%= curTab === t.key ? 'on' : '' %>" <%- curTab === t.key ? 'aria-current="page"' : '' %>>
       <% if (t.main) { %><span class="tab-bubble"><svg class="i"><use href="#i-<%= t.icon %>"/></svg></span><% } else { %><svg class="i"><use href="#i-<%= t.icon %>"/></svg><% } %>
       <span><%= t.label %></span>
     </a>

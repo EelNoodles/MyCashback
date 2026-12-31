@@ -45,6 +45,8 @@
             <label class="field"><span class="label">類型</span><select name="kind" class="select"><option value="credit">信用卡</option><option value="debit">金融卡</option><option value="bank">銀行帳戶</option><option value="other">其他</option></select></label>
             <label class="field"><span class="label">卡片組織</span><select name="network" class="select"><option value="">未指定</option><option value="visa">VISA</option><option value="mastercard">Mastercard</option><option value="jcb">JCB</option><option value="amex">AMEX</option><option value="unionpay">銀聯</option><option value="other">其他</option></select></label>
           </div>
+          <label class="field" id="tierField" hidden><span class="label">卡片等級</span><select name="tier" class="select"></select><span class="hint">設定後可以帶出這個等級的卡片權益。</span></label>
+          <button type="button" class="btn btn-tonal btn-sm" id="tierGuess" hidden></button>
         </section>
 
         <section class="form-section">
@@ -98,6 +100,7 @@
   </div>
 
   <%- include('partials/footer') %>
+  <script type="application/json" id="cardTiers"><%- JSON.stringify(cardTiers).replace(/</g, '\u003c') %></script>
   <script src="<%= asset('/js/tags.js') %>"></script>
 </body>
 </html>

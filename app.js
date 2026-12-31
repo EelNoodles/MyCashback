@@ -54,7 +54,9 @@ function createApp(options = {}) {
   const externalRoutes = require('./routes/external');
   const dashboardRoutes = require('./routes/dashboard');
   const docsRoutes = require('./routes/docs');
+  const perkRoutes = require('./routes/perks');
   const pointCtrl = require('./controllers/pointController');
+  const perkCtrl = require('./controllers/perkController');
 
   const app = express();
   app.disable('x-powered-by');
@@ -107,6 +109,7 @@ function createApp(options = {}) {
         { name: '刷哪張', short_name: '刷哪張', url: b + '/recommend' },
         { name: '記一筆交易', short_name: '記一筆', url: b + '/transactions?new=1' },
         { name: '回饋活動', short_name: '回饋', url: b + '/cashback' },
+        { name: '卡片權益', short_name: '權益', url: b + '/perks' },
         { name: '點數', short_name: '點數', url: b + '/points' }
       ]
     });
@@ -138,6 +141,8 @@ function createApp(options = {}) {
   // API-key authenticated machine endpoints (before the session gate).
   router.use('/api/ingest', ingestRoutes);
   router.use('/api/external', externalRoutes);
+  // Calendar apps can't log in: the random token in the address is the key.
+  router.get('/api/calendar/perks/:token.ics', perkCtrl.calendarFeed);
 
   // Everything below requires a signed-in session.
   router.use(auth);
@@ -151,6 +156,7 @@ function createApp(options = {}) {
   router.use('/api/points', pointRoutes);
   router.use('/api/cashback', cashbackRoutes);
   router.use('/api/tags', tagRoutes);
+  router.use('/api/perks', perkRoutes);
   router.use('/api/ai', aiRoutes);
   router.use('/api/fcm', fcmRoutes);
   router.use('/api/transactions', transactionRoutes);

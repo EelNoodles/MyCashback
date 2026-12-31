@@ -9,7 +9,8 @@ module.exports = (sequelize, DataTypes) => {
       unique: true
     },
     email: { type: DataTypes.STRING(255), allowNull: true },
-    displayName: { type: DataTypes.STRING(255), allowNull: true }
+    displayName: { type: DataTypes.STRING(255), allowNull: true },
+    calendarToken: { type: DataTypes.STRING(64), allowNull: true, comment: '權益行事曆訂閱網址的隨機代碼（唯讀）' }
   }, {
     tableName: 'users',
     indexes: [{ unique: true, fields: ['firebaseUid'] }]

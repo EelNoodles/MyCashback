@@ -56,7 +56,7 @@ async function phone(t, { dark = false, desktop = false, width = 390 } = {}) {
   return page;
 }
 
-const PAGES = ['/', '/recommend?amount=1000&merchant=全聯', '/cashback', '/cashback?tab=audit', '/transactions', '/points', '/settings', '/tags', '/tags?tab=pm', '/developers', '/transactions/map'];
+const PAGES = ['/', '/recommend?amount=1000&merchant=全聯', '/cashback', '/cashback?tab=audit', '/perks', '/transactions', '/points', '/settings', '/tags', '/tags?tab=pm', '/developers', '/transactions/map'];
 
 /**
  * Elements sticking out past the layout width. Measured by rect so neither a
@@ -282,7 +282,7 @@ test('cards: tiles stay intact, copy the full number, search and edit', async (t
   await page.goto(BASE + '/tags', { waitUntil: 'networkidle' });
   const tile = page.locator('#cardList article', { hasText: '玉山 Pi 卡' });
   // A card with a stored number keeps its name and both actions inside its own tile.
-  assert.match(await tile.textContent(), /玉山銀行・JCB・•••• 3333/);
+  assert.match(await tile.textContent(), /JCB・玉山銀行・•••• 3333/);
   assert.equal(await page.locator('button button').count(), 0);
   const box = await tile.boundingBox();
   for (const sel of ['.line-clamp-2', '[data-copy-pan]', 'text=編輯']) {
@@ -378,5 +378,93 @@ test('dashboard lists every point with its balance and opens it on tap', async (
   await page.locator('#pointSheet').waitFor({ state: 'visible' });
   assert.equal(await page.locator('#pdTitle').textContent(), '亞洲萬里通');
   await page.locator('#pdBalance').filter({ hasText: '12,500' }).waitFor();
+  await page.context().close();
+});
+
+test('card level from the name leads to its perks, which can be added and managed', async (t) => {
+  const page = await phone(t, { width: 360 });
+  if (!page) return;
+  const catalogueOpen = new Date() < new Date(2028, 0, 1);
+  await page.goto(BASE + '/tags', { waitUntil: 'networkidle' });
+  const tile = page.locator('#cardList article', { hasText: 'LINE Pay JCB 極緻卡' });
+  await tile.locator('[data-apply-tier]', { hasText: 'JCB 極緻卡' }).click();
+  await page.locator('.toast', { hasText: '已設為 JCB 極緻卡' }).waitFor();
+  if (catalogueOpen) {
+    await page.locator('#confirmSheet [data-act="ok"]').click();
+    await page.waitForURL(/\/perks\?add=1/);
+    await page.locator('#catalogSheet').waitFor({ state: 'visible' });
+    await page.click('#catalogAdd');
+    await page.locator('.toast', { hasText: '已加入' }).waitFor();
+    await page.locator('#perkList', { hasText: '星巴克' }).waitFor();
+    assert.deepEqual(await offenders(page), [], 'a full list fits a narrow phone');
+  }
+
+  // The editor offers the levels of the chosen network and guesses from the name.
+  await page.goto(BASE + '/tags', { waitUntil: 'networkidle' });
+  assert.match(await tile.textContent(), /JCB 極緻卡・中國信託/);
+  await page.locator('#cardList article', { hasText: 'LINE Pay VISA 無限卡' }).locator('text=編輯').click();
+  assert.equal(await page.locator('#tierField').isVisible(), false);
+  await page.locator('#tierGuess', { hasText: 'VISA 無限卡' }).click();
+  assert.equal(await page.inputValue('#cardForm [name=network]'), 'visa');
+  assert.equal(await page.inputValue('#cardForm [name=tier]'), 'infinite');
+  await page.selectOption('#cardForm [name=network]', 'jcb');
+  assert.equal(await page.inputValue('#cardForm [name=tier]'), '', 'a level belongs to its network');
+  assert.deepEqual(page.errors, []);
+  await page.context().close();
+});
+
+test('a perk of my own: opening result, use, and a hint on 刷哪張', async (t) => {
+  const page = await phone(t);
+  if (!page) return;
+  const open = new Date(Date.now() - 5 * 60000);
+  const p2 = (n) => String(n).padStart(2, '0');
+  const stamp = await page.evaluate((ms) => { // written in Taipei time, like the form
+    const d = new Date(ms); const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }, open.getTime());
+  assert.match(stamp, new RegExp(`:${p2(open.getMinutes())}$`));
+  await page.goto(BASE + '/perks', { waitUntil: 'networkidle' });
+  await page.click('#addBtn');
+  await page.fill('#perkForm [name=title]', 'E2E 咖啡半價');
+  await page.locator('#fCards button', { hasText: 'LINE Pay VISA 無限卡' }).click();
+  await page.selectOption('#perkForm [name=openType]', 'dates');
+  assert.equal(await page.locator('#perkForm [name=days]').isVisible(), false);
+  await page.fill('#perkForm [name=dates]', stamp);
+  await page.fill('#perkForm [name=limit_total]', '2');
+  await page.fill('#perkForm [name=keywords]', 'E2E咖啡');
+  await page.click('#formSheet [type=submit]');
+  const awaiting = page.locator('#awaitingList', { hasText: 'E2E 咖啡半價' });
+  await awaiting.locator('[data-result="claimed"]').click();
+  await page.locator('#pendingList', { hasText: 'E2E 咖啡半價' }).waitFor();
+  assert.equal(await page.locator('#awaitingSection').isVisible(), false);
+
+  await page.goto(BASE + `/recommend?amount=100&merchant=${encodeURIComponent('E2E咖啡')}`, { waitUntil: 'networkidle' });
+  const hint = page.locator('a.row', { hasText: 'E2E 咖啡半價' });
+  assert.match(await hint.textContent(), /總共剩 1 次.*已搶到，可以用/);
+  await hint.click();
+  await page.locator('#detailSheet').waitFor({ state: 'visible' });
+  await page.locator('#detailSheet [data-use]').click();
+  await page.locator('#detailSheet .badge', { hasText: '已使用' }).waitFor();
+  await page.click('#detailSheet [data-log]');
+  await page.click('#logSheet [type=submit]');
+  await page.locator('.toast', { hasText: '已記錄' }).first().waitFor();
+  await page.locator('#detailSheet', { hasText: /0\s*\/\s*2 次/ }).waitFor();
+  assert.deepEqual(page.errors, []);
+  await page.context().close();
+});
+
+test('perks: calendar address and pasting an update', async (t) => {
+  const page = await phone(t);
+  if (!page) return;
+  await page.goto(BASE + '/perks', { waitUntil: 'networkidle' });
+  await page.click('#syncBtn');
+  await page.click('#calOn');
+  const url = page.locator('#syncSheet', { hasText: /\/api\/calendar\/perks\/[0-9a-f]+\.ics/ });
+  await url.waitFor();
+  const paste = page.locator('#syncSheet textarea');
+  await paste.fill('這是更新：\n```json\n{ "perks": [{ "externalRef": "e2e:paste", "title": "E2E 貼上的權益", "limits": [{ "count": 4, "per": "year" }] }] }\n```');
+  await page.locator('#syncSheet button', { hasText: '匯入' }).click();
+  await page.locator('#perkList', { hasText: 'E2E 貼上的權益' }).waitFor({ state: 'attached' });
+  assert.deepEqual(page.errors, []);
   await page.context().close();
 });

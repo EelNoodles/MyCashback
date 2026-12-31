@@ -24,6 +24,10 @@ async function seed(call, user = 'demo') {
   const cube = await post('/api/tags/cards', { name: '國泰 CUBE', kind: 'credit', issuer: '國泰世華', network: 'visa', pan: '4000111122224444' });
   const gogo = await post('/api/tags/cards', { name: '台新 @GoGo', kind: 'credit', issuer: '台新銀行', network: 'visa' });
   const richart = await post('/api/tags/cards', { name: '台新 Richart', kind: 'bank', issuer: '台新銀行' });
+  // Top-tier cards with no level set yet: the name gives it away.
+  const visaInf = await post('/api/tags/cards', { name: 'LINE Pay VISA 無限卡', kind: 'credit', issuer: '中國信託' });
+  await post('/api/tags/cards', { name: 'LINE Pay JCB 極緻卡', kind: 'credit', issuer: '中國信託' });
+  await post('/api/tags/cards', { name: '渣打 LINE Bank Mastercard 世界卡', kind: 'credit', issuer: '渣打銀行' });
   const linepay = await post('/api/tags/payment-methods', { name: 'LINE Pay' });
   const jko = await post('/api/tags/payment-methods', { name: '街口支付' });
   const pxpay = await post('/api/tags/payment-methods', { name: '全支付' });
@@ -71,6 +75,7 @@ async function seed(call, user = 'demo') {
     [pi.id, linepay.id, 1500, '台電 繳費', 5], [cube.id, null, 499, 'Netflix', 0], [cube.id, null, 2380, 'Apple', 3],
     [gogo.id, jko.id, 650, '麥當勞', 1], [gogo.id, jko.id, 1820, '屈臣氏', 6], [cube.id, pxpay.id, 128, '7-ELEVEN 敦化', 2],
     [richart.id, null, 1200, '水電', 7], [pi.id, null, 350, '星巴克', 0], [cube.id, null, 15800, '機票', 35],
+    [visaInf.id, null, 8200, '保險', 3], [visaInf.id, null, 6400, '旅館', 33],
     [dawho.id, linepay.id, 2680, 'Uniqlo_Online_Store_Order#20261115-0012345678', 1]
   ];
   for (const [cardId, paymentMethodId, amount, note, daysAgo] of txns) {

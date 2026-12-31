@@ -19,7 +19,8 @@ test('migrations add missing columns to existing tables and backfill set rows', 
   assert.deepEqual(r.added, []);
 
   // Simulate the pre-upgrade production schema.
-  await sequelize.query('ALTER TABLE cards DROP COLUMN aliases');
+  await sequelize.query('ALTER TABLE cards DROP COLUMN aliases, DROP COLUMN tier');
+  await sequelize.query('ALTER TABLE users DROP COLUMN calendarToken');
   await sequelize.query('ALTER TABLE cashback_events DROP COLUMN minimumSpendScope, DROP COLUMN requiresRegistration, DROP COLUMN registeredAt');
   await sequelize.query('ALTER TABLE point_histories DROP COLUMN targetBalance');
   await sequelize.query('ALTER TABLE point_expiries DROP COLUMN usedAmount');
@@ -31,8 +32,8 @@ test('migrations add missing columns to existing tables and backfill set rows', 
 
   r = await runMigrations(sequelize, { log: quiet });
   assert.deepEqual(r.added.sort(), [
-    'cards.aliases', 'cashback_events.minimumSpendScope', 'cashback_events.registeredAt',
-    'cashback_events.requiresRegistration', 'point_expiries.usedAmount', 'point_histories.targetBalance', 'points.expiryRule'
+    'cards.aliases', 'cards.tier', 'cashback_events.minimumSpendScope', 'cashback_events.registeredAt',
+    'cashback_events.requiresRegistration', 'point_expiries.usedAmount', 'point_histories.targetBalance', 'points.expiryRule', 'users.calendarToken'
   ]);
   assert.equal(r.backfilled.length, 1);
   const [[ev]] = await sequelize.query("SELECT minimumSpendScope, requiresRegistration FROM cashback_events WHERE title = 'old'");

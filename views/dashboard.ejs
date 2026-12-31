@@ -40,6 +40,11 @@
       <div class="card overflow-hidden"><div class="list" id="attentionList"></div></div>
     </section>
 
+    <section id="perkSection" hidden>
+      <h2 class="section-title"><span>卡片權益</span><a href="<%= url('/perks') %>">全部</a></h2>
+      <a href="<%= url('/perks') %>" class="card card-link row" id="perkCard"></a>
+    </section>
+
     <section>
       <h2 class="section-title"><span>本期進行中活動</span><a href="<%= url('/cashback') %>">全部</a></h2>
       <div id="eventsList" class="grid grid-cols-1 gap-3 md:grid-cols-2"><div class="skeleton h-28"></div><div class="skeleton h-28"></div></div>

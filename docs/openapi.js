@@ -46,13 +46,54 @@ const schemas = {
     lastFour: nullable(str('卡號末四碼（由完整卡號自動擷取）')),
     hasPan: bool('是否已儲存加密的完整卡號'),
     network: nullable(str('發卡組織', { enum: ['visa', 'mastercard', 'jcb', 'amex', 'unionpay', 'other'] })),
+    tier: nullable(str('卡片等級代碼，依發卡組織而定，例如 visa：infinite（無限卡）、jcb：eternity（極緻卡）、mastercard：world（世界卡）')),
+    tierLabel: nullable(str('卡片等級名稱', { example: 'VISA 無限卡' })),
     imageUrl: nullable(str('卡面圖片路徑')),
     color: nullable(str('代表色')),
     aliases: nullable(str('別名（換行分隔）；外部回報的卡片名稱符合任一別名也能對應')),
     note: nullable(str('備註')),
     transactionCount: int('此卡的交易筆數（列表時提供）'),
-    eventCount: int('綁定此卡的活動數（列表時提供）')
+    eventCount: int('綁定此卡的活動數（列表時提供）'),
+    perkCount: int('綁定此卡的權益數（列表時提供）'),
+    perkOfferCount: int('內建目錄中符合此卡等級、還沒加入的權益數（列表時提供）'),
+    tierSuggestion: nullable(ref('TierSuggestion'))
   }),
+
+  TierSuggestion: obj({
+    network: str('發卡組織'), tier: str('卡片等級代碼'), label: str('卡片等級名稱', { example: 'JCB 極緻卡' })
+  }, null, '從卡片名稱或別名判斷出的等級'),
+
+  PerkOpenRule: obj({
+    days: arr(int('每月幾號（1-31）')), weekday: int('每週幾（1=週一 … 7=週日）；與 days 擇一'), time: str('幾點開放（HH:MM，台灣時間）', { example: '10:30' }),
+    from: date('從這天起套用固定規則'), until: date('固定規則的最後一天'), dates: arr(str('另外指定的開放時間 YYYY-MM-DDTHH:MM', { example: '2027-01-04T10:30' }))
+  }, null, '開放登錄的時間：每月固定日、每週固定一天、指定日期，後者可與前兩者並用'),
+  PerkClaim: obj({
+    id: int('紀錄 ID'), status: str('claimed=搶到還沒用、used=已使用（兩者會佔次數）、missed=沒搶到、skipped=這次不搶', { enum: ['claimed', 'used', 'missed', 'skipped'] }),
+    openAt: nullable(dateTime('對應哪一次開放；手動記錄時為 null')), quantity: int('次數'), claimedAt: dateTime('取得時間，用來計算屬於哪個月 / 哪一年'),
+    usedAt: nullable(dateTime('使用時間')), useBy: nullable(date('使用期限')), note: nullable(str('備註'))
+  }),
+  Perk: obj({
+    id: int('權益 ID'), externalRef: nullable(str('外部識別碼；重複匯入時用來更新同一筆')), title: str('名稱'),
+    category: str('分類', { enum: ['lounge', 'transfer', 'travel', 'hotel', 'dining', 'shopping', 'parking', 'insurance', 'other'] }), categoryLabel: str('分類名稱'),
+    provider: str('network=發卡組織、bank=發卡銀行', { enum: ['network', 'bank'] }),
+    cards: arr(obj({ id: int('卡片 ID'), name: str('卡片名稱'), tierLabel: nullable(str('卡片等級名稱')) })),
+    detail: nullable(str('說明')), threshold: nullable(str('使用條件')), quota: nullable(str('名額')), prep: nullable(str('事前準備')),
+    openRule: nullable(ref('PerkOpenRule')), openText: nullable(str('開放時間說明')), nextOpenAt: nullable(dateTime('下一次還搶得到的開放時間')),
+    limits: nullable(arr(obj({ count: int('次數'), per: str('週期', { enum: ['day', 'month', 'year', 'total'] }) }))), limitText: nullable(str('次數說明')),
+    usage: arr(obj({ per: str('週期'), count: int('上限'), used: int('已用'), remaining: int('剩餘') })), exhausted: bool('目前週期的次數是否已用完'),
+    spendRule: nullable(arr(obj({ months: int('往前幾個月'), amount: num('累計金額') }))), spendText: nullable(str('消費門檻說明')),
+    spend: nullable(obj({
+      met: bool('以前幾個曆月的消費估算，本月是否可用'), nextMet: bool('下個月是否已達標'), nextRemaining: num('本月還要刷多少，下個月才可用'),
+      options: arr(obj({ months: int('往前幾個月'), amount: num('門檻'), spent: num('已累計'), met: bool('是否達成'), nextSpent: num('下個月看的累計'), nextRemaining: num('還差多少') }))
+    }, null, '依交易紀錄與曆月估算；銀行以帳單週期認定')),
+    useByRule: nullable(str('month_end=搶到後當月底前要用完', { enum: ['month_end'] })),
+    startDate: nullable(date('開始日')), endDate: nullable(date('結束日')), phase: str('狀態', { enum: ['upcoming', 'active', 'ended'] }),
+    remind: bool('開搶前是否推播'), remindMinutes: int('提前幾分鐘推播'),
+    bookUrl: nullable(str('登錄 / 預約網址')), sourceUrl: nullable(str('資料來源')), sourceKind: nullable(str('official=官網、media=媒體資料未經官網確認', { enum: ['official', 'media'] })),
+    verifiedAt: nullable(date('內容查核日')), keywords: nullable(str('商家關鍵字（換行分隔）')), note: nullable(str('備註')),
+    claims: arr(ref('PerkClaim'))
+  }),
+  PerkOpening: obj({ openAt: dateTime('開放時間'), perks: arr(obj({ id: int('權益 ID'), title: str('名稱'), quota: nullable(str('名額')), prep: nullable(str('事前準備')) })) }, null, '同一時間開放的權益；已記錄結果或次數不足的不列入'),
 
   PaymentMethod: obj({
     id: int('支付方式 ID'),
@@ -325,7 +366,11 @@ const schemas = {
         reason: str('不適用原因', { enum: ['excludedMerchant', 'merchantNotMatched', 'belowMinimum'] }),
         keyword: nullable(str('命中的排除關鍵字')), minimumSpend: nullable(num('單筆門檻'))
       }, null, '卡片/支付相符但這筆不適用的活動'))
-    }, null, '依 totalReward 由高到低排序'))
+    }, null, '依 totalReward 由高到低排序')),
+    perks: arr(obj({
+      id: int('權益 ID'), title: str('名稱'), limitText: nullable(str('次數說明')), exhausted: bool('目前次數是否用完'), ready: int('已搶到、還沒用的數量'),
+      openText: nullable(str('開放登錄時間；null=不用先登錄')), nextOpenAt: nullable(dateTime('下一次開放')), spendMet: nullable(bool('累計消費門檻是否達成；null=沒有門檻'))
+    }, null, '商家符合關鍵字的卡片權益（外部 API 的 cards 為卡片名稱）'))
   }),
 
   DashboardSummary: obj({
@@ -350,14 +395,20 @@ const schemas = {
         nextExpiry: nullable(obj({ estimated: bool('true=依效期規則估算'), amount: num('到期數量（原始）'), remaining: num('剩餘未使用'), expiryDate: date('到期日'), daysLeft: int('剩幾天') }, null, '30 天內最近一筆到期'))
       }, null, '各點數目前的量，依價值由高到低'))
     }),
+    perks: obj({
+      count: int('未結束的權益數'), pending: int('搶到還沒用的數量'), offerCount: int('目錄中可加入的權益數'), tierSuggestionCount: int('看得出等級但還沒設定的卡片數'),
+      nextOpening: nullable(obj({ openAt: dateTime('開放時間'), count: int('同時開放幾項'), titles: arr(str('名稱')) }))
+    }),
     attention: arr(obj({
-      type: str('提醒類型', { enum: ['registration_needed', 'event_starting', 'event_ending', 'cycle_ending', 'threshold_pending', 'point_expiring'] }),
+      type: str('提醒類型', { enum: ['registration_needed', 'event_starting', 'event_ending', 'cycle_ending', 'threshold_pending', 'point_expiring', 'perk_opening', 'perk_unused'] }),
       severity: str('嚴重度', { enum: ['high', 'medium', 'low'] }),
       eventId: int('相關活動'), pointId: int('相關點數'), title: str('標題'), daysLeft: int('剩餘天數'),
       remainingReward: nullable(num('還可拿的回饋')), remainingCapAmount: nullable(num('再刷多少滿額')),
       remainingToThreshold: num('距累積門檻還差'), amount: num('到期點數（原始）'), remaining: num('到期點數中尚未使用的'), expiryDate: date('到期日'),
       estimated: bool('point_expiring：true=依效期規則估算（沒有 expiryId；daysLeft 為負=可能已過期）'), lastExpiryDate: date('point_expiring：合併多批估算時最後一批的到期日'),
-      extendBy: nullable(str('point_expiring：再有哪種異動就會整批延長', { enum: ['earn', 'any'] }))
+      extendBy: nullable(str('point_expiring：再有哪種異動就會整批延長', { enum: ['earn', 'any'] })),
+      count: int('perk_opening：當天要搶幾項'), openAt: dateTime('perk_opening：當天最早的開放時間'), slots: arr(obj({ openAt: dateTime('開放時間'), titles: arr(str('權益名稱')) })),
+      perkId: int('perk_unused：權益 ID'), claimId: int('perk_unused：紀錄 ID'), useBy: date('perk_unused：使用期限')
     }, null, '依嚴重度與剩餘天數排序，欄位依 type 而定')),
     ongoingEvents: arr(obj({}, null, '進行中活動精簡資料（id、title、cards、paymentMethods、timing、usage 摘要），依剩餘可拿回饋排序'))
   }),
@@ -418,7 +469,7 @@ EX.reward = {
   }]
 };
 EX.ingestedTxn = { ...EX.txn, reward: EX.reward };
-EX.card = { id: 1, name: '玉山 Pi 卡', kind: 'credit', issuer: '玉山銀行', lastFour: '1234', hasPan: true, network: 'jcb', imageUrl: null, color: 'hsl(210,70%,55%)', aliases: 'Pi卡\n玉山Pi拍錢包信用卡', note: null, transactionCount: 42, eventCount: 3 };
+EX.card = { id: 1, name: '玉山 Pi 卡', kind: 'credit', issuer: '玉山銀行', lastFour: '1234', hasPan: true, network: 'jcb', tier: 'precious', tierLabel: 'JCB 晶緻卡', imageUrl: null, color: 'hsl(210,70%,55%)', aliases: 'Pi卡\n玉山Pi拍錢包信用卡', note: null, transactionCount: 42, eventCount: 3, perkCount: 0, perkOfferCount: 0, tierSuggestion: null };
 EX.pm = { id: 3, name: 'LINE Pay', imageUrl: null, color: 'hsl(140,70%,55%)', aliases: 'LINEPAY', note: null, transactionCount: 18, eventCount: 2 };
 EX.point = { id: 4, name: '全聯福利點', issuer: '全聯', imageUrl: null, color: 'hsl(20,70%,55%)', currentBalance: 1350, valuePerPoint: 1, value: 1350, expiryRule: { type: 'yearly', years: 1, month: 12, day: 31 }, expiryRuleText: '獲得的隔年 12/31 到期', note: null, monthEarned: 120, monthSpent: 0, monthNet: 120, nextExpiry: { id: 9, estimated: false, amount: 215, usedAmount: 80, remaining: 135, expiryDate: '2026-12-31', daysLeft: 46 } };
 EX.history = { id: 77, pointId: 4, changeType: 'earn', delta: 120, targetBalance: null, balanceAfter: 1350, occurredAt: '2026-11-15T05:00:00.000Z', note: '購物累積' };
@@ -449,6 +500,7 @@ EX.summary = {
     count: 3, totalValue: 2150, valuedCount: 2, monthEarned: 160, monthSpent: 0,
     items: [{ id: 4, name: '全聯福利點', issuer: '全聯', imageUrl: null, color: 'hsl(20,70%,55%)', currentBalance: 1350, valuePerPoint: 1, value: 1350, monthEarned: 120, monthSpent: 0, nextExpiry: { amount: 215, remaining: 135, expiryDate: '2026-11-20', daysLeft: 5 } }]
   },
+  perks: { count: 42, pending: 1, nextOpening: { openAt: '2026-12-01T02:30:00.000Z', count: 1, titles: ['星巴克大杯指定飲品半價'] }, offerCount: 0, tierSuggestionCount: 0 },
   attention: [
     { type: 'registration_needed', severity: 'high', eventId: 14, title: '台新 GoGo 雙11', daysLeft: 16, phase: 'active' },
     { type: 'event_ending', severity: 'high', eventId: 9, title: '永豐 DAWHO 加碼', daysLeft: 2, remainingReward: 120, remainingCapAmount: 2400 },
@@ -460,6 +512,23 @@ EX.summary = {
 // ─────────────────────────────────────────────────────────────
 // Operation builder
 // ─────────────────────────────────────────────────────────────
+
+EX.perk = {
+  id: 7, externalRef: 'jcb-eternity-2027:starbucks@2', title: '星巴克大杯指定飲品半價', category: 'dining', categoryLabel: '餐飲', provider: 'network',
+  cards: [{ id: 2, name: 'LINE Pay JCB 極緻卡', issuer: '中國信託', color: 'hsl(210, 70%, 55%)', imageUrl: null, network: 'jcb', tierLabel: 'JCB 極緻卡' }],
+  detail: null, threshold: '無', quota: '4,000 次/檔', prep: '先註冊並綁定這張卡',
+  openRule: { days: [1, 11, 21], time: '10:30', from: '2027-01-11', dates: ['2027-01-04T10:30'] }, openText: '每月 1、11、21 日 10:30 開放', nextOpenAt: '2027-02-01T02:30:00.000Z',
+  limits: [{ count: 1, per: 'month' }, { count: 3, per: 'year' }], limitText: '每月 1 次、每年 3 次',
+  usage: [{ per: 'month', count: 1, used: 1, remaining: 0 }, { per: 'year', count: 3, used: 1, remaining: 2 }], exhausted: true,
+  spendRule: null, spendText: null, useByRule: 'month_end', startDate: '2027-01-01', endDate: '2027-12-31', phase: 'active', remind: true, remindMinutes: 10,
+  bookUrl: null, sourceUrl: 'https://www.specialoffers.jcb/zh-tw/services/other/cardoffers27/', sourceKind: 'official', verifiedAt: '2026-12-31', keywords: '星巴克', note: null,
+  claims: [{ id: 3, status: 'claimed', openAt: '2027-01-04T02:30:00.000Z', quantity: 1, claimedAt: '2027-01-04T02:30:00.000Z', usedAt: null, useBy: '2027-01-31', note: null }]
+};
+EX.perkOpening = { openAt: '2027-02-01T02:30:00.000Z', perks: [{ id: 7, title: '星巴克大杯指定飲品半價', quota: '4,000 次/檔', prep: '先註冊並綁定這張卡' }] };
+EX.perkBody = {
+  title: '機場貴賓室免費', cardIds: [1, 2], category: 'lounge', provider: 'bank', limits: [{ count: 4, per: 'year' }],
+  spendRule: [{ months: 1, amount: 20000 }, { months: 3, amount: 100000 }], startDate: '2027-01-01', endDate: '2027-12-31'
+};
 
 const AUTH = {
   session: [{ sessionCookie: [] }],
@@ -561,6 +630,7 @@ const cardFormBody = obj({
   name: str('名稱（必填）'), kind: str('類型', { enum: ['credit', 'debit', 'bank', 'other'] }), issuer: str('發卡銀行'),
   pan: str('完整卡號 13-19 碼（AES-256-GCM 加密儲存；更新時留空=不變）'), removePan: bool('true=刪除已儲存的完整卡號'),
   network: str('發卡組織', { enum: ['visa', 'mastercard', 'jcb', 'amex', 'unionpay', 'other'] }),
+  tier: str('卡片等級代碼（不屬於該發卡組織時會清空）', { example: 'infinite' }),
   aliases: str('別名（換行分隔）'), note: str('備註'), image: str('卡面圖片檔（multipart，最大 4MB）', { format: 'binary' }),
   removeImage: bool('true=移除圖片')
 });
@@ -581,6 +651,35 @@ const receiptBody = obj({
   receivedAmount: num('實際入帳金額（必填）'), receivedDate: date('入帳日（預設今天）'),
   expectedAmount: nullable(num('應得回饋；省略時系統依期間自動計算並存為快照')), note: nullable(str('備註'))
 }, ['receivedAmount']);
+
+const perkFields = {
+  title: str('名稱（新增時必填）'), category: schemas.Perk.properties.category, provider: schemas.Perk.properties.provider,
+  detail: str('說明'), threshold: str('使用條件'), quota: str('名額'), prep: str('事前準備'), openRule: nullable(ref('PerkOpenRule')),
+  limits: schemas.Perk.properties.limits, spendRule: schemas.Perk.properties.spendRule, useByRule: schemas.Perk.properties.useByRule,
+  startDate: nullable(date('開始日')), endDate: nullable(date('結束日')), remind: bool('開搶前是否推播'), remindMinutes: int('提前幾分鐘（1-10080）'),
+  bookUrl: str('登錄 / 預約網址'), sourceUrl: str('資料來源'), sourceKind: schemas.Perk.properties.sourceKind, verifiedAt: nullable(date('內容查核日')),
+  keywords: str('商家關鍵字（換行或逗號分隔）'), note: str('備註')
+};
+const perkBody = obj({ ...perkFields, cardIds: arr(int('卡片 ID')) });
+const perkImportBody = obj({
+  perks: arr(obj({ externalRef: str('識別碼（必填）；相同者更新，只需帶有變動的欄位'), ...perkFields, cards: arr(str('卡片名稱或別名')) }, ['externalRef']))
+}, ['perks']);
+const claimFields = {
+  status: schemas.PerkClaim.properties.status, openAt: str('對應哪一次開放（ISO 8601）；同一次開放再送一次會改寫結果', { format: 'date-time' }),
+  claimedAt: str('取得時間（預設開放時間，否則現在）', { format: 'date-time' }), quantity: int('次數（預設 1）'),
+  useBy: nullable(date('使用期限；省略時依 useByRule 計算')), note: nullable(str('備註'))
+};
+const perkErrors = [
+  [400, 'TITLE_REQUIRED', '缺少名稱'], [400, 'INVALID_OPEN_RULE', '開放時間格式錯誤'], [400, 'INVALID_LIMITS', '次數限制錯誤'],
+  [400, 'INVALID_SPEND_RULE', '消費門檻錯誤'], [400, 'INVALID_PERIOD', '結束日早於開始日']
+];
+const perkImport = {
+  body: perkImportBody,
+  bodyExample: { perks: [{ externalRef: 'jcb-2027:feb-dining', title: '極緻名席：2 月餐廳', category: 'dining', cards: ['LINE Pay JCB 極緻卡'], openRule: { dates: ['2027-02-03T11:00'] }, quota: '30 組/月', sourceKind: 'official', verifiedAt: '2027-01-29' }] },
+  response: obj({ created: int('新增數'), updated: int('更新數'), errors: int('失敗數'), results: arr(obj({ index: int('第幾項（從 0 開始）'), status: str('created / updated / error'), id: int('權益 ID'), externalRef: str('識別碼'), title: str('名稱'), error: str('錯誤代碼'), message: str('錯誤說明') })) }),
+  example: { created: 1, updated: 0, errors: 0, results: [{ index: 0, status: 'created', id: 31, externalRef: 'jcb-2027:feb-dining', title: '極緻名席：2 月餐廳' }] },
+  errors: [[400, 'PERKS_REQUIRED', 'body 格式錯誤'], [413, 'BATCH_TOO_LARGE', '單次最多 200 項']]
+};
 
 // ─────────────────────────────────────────────────────────────
 // Paths
@@ -690,6 +789,20 @@ function buildPaths() {
   }));
 
   // ── External read (API key) ──
+  add('/api/ingest/perks', 'post', op({
+    tag: '外部串接：回報權益', auth: 'apiKey', summary: '新增 / 更新卡片權益', description: '依 externalRef 判斷新增或更新，更新時沒帶的欄位保持不變。每一項各自成敗，結果在 `results`。', ...perkImport
+  }));
+  add('/api/ingest/perk-claims', 'post', op({
+    tag: '外部串接：回報權益', auth: 'apiKey', status: 201, summary: '回報搶到 / 已使用', description: '以權益的 externalRef 指定對象。',
+    body: obj({ externalRef: str('權益的識別碼（必填）'), ...claimFields }, ['externalRef']), bodyExample: { externalRef: 'jcb-eternity-2027:starbucks@2', status: 'claimed', openAt: '2027-01-04T10:30:00+08:00' },
+    response: ref('Perk'), example: EX.perk,
+    errors: [[400, 'EXTERNAL_REF_REQUIRED', '缺少 externalRef'], [400, 'INVALID_OPEN_AT', '這個時間沒有開放'], [400, 'NOT_OPEN_YET', '還沒開放'], [404, 'NOT_FOUND', '找不到此權益']]
+  }));
+  add('/api/external/perks', 'get', op({
+    tag: '外部串接：查詢', auth: 'apiKey', summary: '卡片權益現況', description: '接下來 45 天的開放時間、3 天內開放但還沒記錄結果的、搶到還沒用的，以及每項權益的剩餘次數與門檻進度。',
+    response: obj({ generatedAt: dateTime('產生時間'), openings: arr(ref('PerkOpening')), awaitingResult: arr(ref('PerkOpening')), pending: arr(obj({ claimId: int('紀錄 ID'), perkId: int('權益 ID'), title: str('名稱'), useBy: nullable(date('使用期限')), daysLeft: nullable(int('剩幾天')) })), perks: arr(ref('Perk')) }),
+    example: { generatedAt: '2027-01-05T00:00:00.000Z', openings: [EX.perkOpening], awaitingResult: [], pending: [{ claimId: 3, perkId: 7, title: '星巴克大杯指定飲品半價', claimedAt: '2027-01-04T02:30:00.000Z', useBy: '2027-01-31', daysLeft: 26, note: null }], perks: [EX.perk] }
+  }));
   add('/api/external/recommend', 'get', op({
     tag: '外部串接：查詢', auth: 'apiKey', summary: '刷哪張最划算',
     description: '輸入金額（與商家），依每個進行中活動「本期已刷金額、上限、門檻、商家限定/排除」計算這筆消費能多拿多少回饋，回傳排序後的卡片 × 支付方式組合。\n\n'
@@ -1030,6 +1143,64 @@ function buildPaths() {
 
   // ── AI ──
   const aiErrors = [[503, 'GEMINI_NOT_CONFIGURED', '尚未設定 Gemini 金鑰'], [502, 'AI_PARSE_FAILED', 'AI 回傳非 JSON']];
+  add('/api/tags/cards/tier-suggestion', 'get', op({
+    tag: '卡片與支付方式', summary: '從名稱判斷卡片等級', description: '例如「LINE Pay VISA 無限卡」→ VISA 無限卡。判斷不出來時為 null。',
+    query: [q('name', '卡片名稱'), q('aliases', '別名'), q('network', '已選的發卡組織；帶入時只在該組織內判斷')],
+    response: obj({ suggestion: nullable(ref('TierSuggestion')) }), example: { suggestion: { network: 'visa', tier: 'infinite', label: 'VISA 無限卡' } }
+  }));
+
+  // ── Card perks ──
+  const perkId = pathParam('id', '權益 ID');
+  const claimId = pathParam('cid', '紀錄 ID');
+  const perkNotFound = [404, 'NOT_FOUND', '找不到此權益'];
+  add('/api/perks', 'get', op({
+    tag: '卡片權益', summary: '列出權益與開搶時間',
+    response: obj({ generatedAt: dateTime('產生時間'), openings: arr(ref('PerkOpening')), awaitingResult: arr(ref('PerkOpening')), pending: arr(ref('PerkClaim')), perks: arr(ref('Perk')) }),
+    example: { generatedAt: '2027-01-05T00:00:00.000Z', openings: [EX.perkOpening], awaitingResult: [], pending: [{ ...EX.perk.claims[0], perkId: 7, daysLeft: 26, perk: EX.perkOpening.perks[0] }], perks: [EX.perk] }
+  }));
+  add('/api/perks', 'post', op({
+    tag: '卡片權益', status: 201, summary: '新增權益', body: perkBody, bodyExample: EX.perkBody, response: ref('Perk'), example: EX.perk, errors: [...perkErrors, [400, 'INVALID_CARD', '找不到指定的卡片']]
+  }));
+  add('/api/perks/catalog', 'get', op({
+    tag: '卡片權益', summary: '內建權益目錄', description: '只列出符合使用者卡片等級的權益；`tierSuggestions` 是名稱看得出等級、但還沒設定的卡片。',
+    response: obj({ packs: arr(obj({ key: str('代碼'), title: str('名稱'), shared: bool('多張卡是否共用次數'), cards: arr(obj({ id: int('卡片 ID'), name: str('名稱') })), items: arr(obj({ externalRef: str('識別碼'), title: str('名稱'), added: bool('是否已加入') })) })), tierSuggestions: arr(obj({ card: obj({ id: int('卡片 ID'), name: str('名稱') }), network: str('發卡組織'), tier: str('等級代碼'), label: str('等級名稱') })) }),
+    example: { packs: [{ key: 'jcb-eternity-2027@2', title: 'JCB 極緻卡 2027 權益', shared: false, cards: [{ id: 2, name: 'LINE Pay JCB 極緻卡' }], items: [{ externalRef: 'jcb-eternity-2027:starbucks@2', title: '星巴克大杯指定飲品半價', openText: '每月 1、11、21 日 10:30 開放', added: false }] }], tierSuggestions: [] }
+  }));
+  add('/api/perks/catalog', 'post', op({
+    tag: '卡片權益', status: 201, summary: '從目錄加入權益', description: '已加入過的不會重複新增，也不會覆蓋你改過的內容。',
+    body: obj({ refs: arr(str('目錄項目的 externalRef')) }, ['refs']), bodyExample: { refs: ['jcb-eternity-2027:starbucks@2'] },
+    response: obj({ added: int('新增數') }), example: { added: 1 }, errors: [[400, 'REFS_REQUIRED', '沒有選擇任何權益']]
+  }));
+  add('/api/perks/import', 'post', op({ tag: '卡片權益', summary: '匯入權益（貼上 JSON）', description: '規則與 `/api/ingest/perks` 相同。', ...perkImport }));
+  add('/api/perks/brief', 'get', op({
+    tag: '卡片權益', summary: '現況文字摘要', description: '可直接貼給 AI 助理的現況說明，附上匯入格式。', response: obj({ text: str('摘要') }), example: { text: '我的卡片權益現況（MyCashback，2027-01-05（二）08:00）\n…' }
+  }));
+  const calUrl = { url: 'https://example.com/api/calendar/perks/3f2a….ics' };
+  add('/api/perks/calendar', 'get', op({ tag: '卡片權益', summary: '取得行事曆訂閱網址', response: obj({ url: nullable(str('訂閱網址；尚未啟用時為 null')) }), example: calUrl }));
+  add('/api/perks/calendar', 'post', op({
+    tag: '卡片權益', status: 201, summary: '啟用或更換行事曆網址', description: '每次呼叫都會產生新網址，舊網址立即失效。', body: obj({}), bodyExample: {}, response: obj({ url: str('訂閱網址') }), example: calUrl
+  }));
+  add('/api/perks/calendar', 'delete', op({ tag: '卡片權益', summary: '停用行事曆訂閱' }));
+  add('/api/calendar/perks/{token}.ics', 'get', op({
+    tag: '卡片權益', auth: 'none', summary: '行事曆訂閱內容（iCalendar）', description: '給 Google 日曆、iPhone 行事曆訂閱。網址中的隨機代碼就是憑證，請勿公開。內容為往後 90 天的開搶時間與使用期限。',
+    params: [{ name: 'token', in: 'path', required: true, description: '訂閱代碼', schema: { type: 'string' } }], response: str('text/calendar'), example: 'BEGIN:VCALENDAR…',
+    errors: [[404, 'NOT_FOUND', '網址無效或已停用']]
+  }));
+  add('/api/perks/{id}', 'get', op({ tag: '卡片權益', summary: '取得單一權益', params: [perkId], response: ref('Perk'), example: EX.perk, errors: [perkNotFound] }));
+  add('/api/perks/{id}', 'put', op({
+    tag: '卡片權益', summary: '修改權益', description: '只更新有帶的欄位。', params: [perkId], body: perkBody, bodyExample: { remind: true, remindMinutes: 30 }, response: ref('Perk'), example: EX.perk, errors: [perkNotFound, ...perkErrors]
+  }));
+  add('/api/perks/{id}', 'delete', op({ tag: '卡片權益', summary: '刪除權益', description: '同時刪除使用紀錄。', params: [perkId], errors: [perkNotFound] }));
+  add('/api/perks/{id}/claims', 'post', op({
+    tag: '卡片權益', status: 201, summary: '記錄搶到 / 使用', params: [perkId], body: obj(claimFields), bodyExample: { status: 'claimed', openAt: '2027-01-04T10:30:00+08:00' },
+    response: ref('Perk'), example: EX.perk, errors: [perkNotFound, [400, 'INVALID_OPEN_AT', '這個時間沒有開放'], [400, 'NOT_OPEN_YET', '還沒開放，只能先標記 skipped']]
+  }));
+  add('/api/perks/{id}/claims/{cid}', 'put', op({
+    tag: '卡片權益', summary: '修改紀錄', params: [perkId, claimId], body: obj({ status: claimFields.status, claimedAt: claimFields.claimedAt, quantity: claimFields.quantity, useBy: claimFields.useBy, note: claimFields.note, usedAt: nullable(dateTime('使用時間')) }), bodyExample: { status: 'used' },
+    response: ref('Perk'), example: EX.perk, errors: [[404, 'CLAIM_NOT_FOUND', '找不到此紀錄']]
+  }));
+  add('/api/perks/{id}/claims/{cid}', 'delete', op({ tag: '卡片權益', summary: '刪除紀錄', params: [perkId, claimId], response: ref('Perk'), example: EX.perk, errors: [[404, 'CLAIM_NOT_FOUND', '找不到此紀錄']] }));
+
   add('/api/ai/models', 'get', op({
     tag: 'AI', summary: '可用的 Gemini 模型', description: '依目前金鑰向 Google 查詢（快取 1 小時）；失敗時回傳保底清單並標記 fallback。',
     response: obj({ models: arr(obj({ name: str('模型 ID'), displayName: str('顯示名稱'), description: str('說明') })), default: str('預設模型'), fallback: bool('是否為保底清單'), cached: bool('是否命中快取') }),
@@ -1085,6 +1256,7 @@ function buildPaths() {
 
 const TAGS = [
   { name: '外部串接：回報交易', description: '給記帳系統 / 自動化工具寫入交易，使用 API 金鑰認證。' },
+  { name: '外部串接：回報權益', description: '給 AI 助理 / 自動化工具更新卡片權益與搶到的結果，使用 API 金鑰認證。' },
   { name: '外部串接：查詢', description: '給捷徑、試算表、自建工具讀取資料，使用 API 金鑰認證。' },
   { name: '首頁', description: 'App 首頁總覽（Session）。' },
   { name: '回饋活動', description: '活動的新增、修改、複製、登錄與刷卡建議（Session）。' },
@@ -1093,6 +1265,7 @@ const TAGS = [
   { name: 'API 金鑰', description: '管理外部串接用的 API 金鑰（Session）。' },
   { name: '點數', description: '點數餘額時間軸與到期提醒（Session）。' },
   { name: '卡片與支付方式', description: '活動與交易綁定的卡片 / 支付方式（Session）。' },
+  { name: '卡片權益', description: '卡片等級帶出的權益：開搶時間、剩餘次數、使用期限（Session）。' },
   { name: 'AI', description: 'Gemini 解析與搜尋（Session）。' },
   { name: '推播', description: 'FCM 裝置註冊（Session）。' },
   { name: '登入', description: 'Firebase 登入與 Session。' },
