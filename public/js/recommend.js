@@ -38,6 +38,20 @@
     </li>`;
   }
 
+  /** Perks of the user's cards at this shop: worth a look before paying. */
+  function perkBlock(perks) {
+    if (!perks || !perks.length) return '';
+    const per = { day: '今天', month: '本月', year: '今年', total: '總共' };
+    return `<section class="card overflow-hidden"><h2 class="px-4 pt-3 text-sm font-bold">這家店的卡片權益</h2><div class="list">${perks.map((p) => {
+      const left = p.usage.map((u) => (u.remaining ? `${per[u.per]}剩 ${u.remaining} 次` : `${per[u.per]}已用完`)).join('・');
+      const next = p.nextOpenAt ? `${F.date(p.nextOpenAt, { weekday: true })} ${F.time(p.nextOpenAt)} 開放登錄` : '';
+      const badge = p.ready ? '<span class="badge badge-green shrink-0">已搶到，可以用</span>'
+        : (p.exhausted ? '<span class="badge badge-slate shrink-0">次數用完</span>'
+          : (p.spendMet === false ? '<span class="badge badge-amber shrink-0">未達門檻</span>' : (p.openText ? '<span class="badge badge-amber shrink-0">要先登錄</span>' : '')));
+      return `<a class="row row-tap" href="${A.url(`/perks?open=${p.id}`)}"><span class="min-w-0 flex-1"><span class="line-clamp-2 text-[15px] font-semibold leading-snug">${esc(p.title)}</span><span class="block truncate text-[13px] muted">${esc([p.cards.map((c) => c.name).join('、'), left, next].filter(Boolean).join('・'))}</span></span>${badge}</a>`;
+    }).join('')}</div></section>`;
+  }
+
   function totalText(o) {
     const types = new Set(o.contributions.filter((c) => c.reward > 0).map((c) => c.rewardType || 'cash'));
     if (!(o.totalReward > 0)) return 'NT$0';
@@ -86,18 +100,19 @@
       const data = await A.get(`/cashback/recommend?${qs}`);
       if (seq !== state.seq) return;
       state.last = data;
+      const perks = perkBlock(data.perks);
       if (!data.consideredEvents) {
-        results.innerHTML = `<div class="card">${A.emptyState('gift', '目前沒有進行中的回饋活動', '先新增活動並綁定卡片，就能比較', `<a class="btn btn-primary btn-sm" href="${A.url('/cashback?new=1')}">${icon('plus', 'i-sm')}新增活動</a>`)}</div>`;
+        results.innerHTML = `${perks}<div class="card">${A.emptyState('gift', '目前沒有進行中的回饋活動', '先新增活動並綁定卡片，就能比較', `<a class="btn btn-primary btn-sm" href="${A.url('/cashback?new=1')}">${icon('plus', 'i-sm')}新增活動</a>`)}</div>`;
         return;
       }
       if (!data.options.length) {
-        results.innerHTML = `<div class="card">${A.emptyState('card', '沒有符合條件的卡片組合', '試試「全部比較」或換個商家')}</div>`;
+        results.innerHTML = `${perks}<div class="card">${A.emptyState('card', '沒有符合條件的卡片組合', '試試「全部比較」或換個商家')}</div>`;
         return;
       }
       const head = data.options[0].totalReward > 0
         ? `<p class="px-1 text-[13px] muted">比較了 ${data.consideredEvents} 個進行中活動，依這筆可多拿的回饋排序</p>`
         : '<div class="error-box !border-amber-200 !bg-amber-50 !text-amber-800 dark:!bg-amber-500/10 dark:!text-amber-300">這筆在所有活動都拿不到額外回饋（可能已滿額或不符條件），以下列出原因。</div>';
-      results.innerHTML = head + data.options.map((o, i) => optionCard(o, i, amount)).join('');
+      results.innerHTML = perks + head + data.options.map((o, i) => optionCard(o, i, amount)).join('');
     } catch (err) {
       if (seq !== state.seq) return;
       results.innerHTML = `<div class="card">${A.errorState(err)}</div>`;

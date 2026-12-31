@@ -249,8 +249,9 @@
       el.hidden = true;
       el.setAttribute('role', 'dialog');
       el.setAttribute('aria-modal', 'true');
-      (document.getElementById('sheetHost') || document.body).appendChild(el);
     }
+    // Last in the host is on top, so a reused sheet still opens above the others.
+    if (el.hidden) (document.getElementById('sheetHost') || document.body).appendChild(el);
     el.innerHTML = `
       <div class="sheet-backdrop" data-close></div>
       <div class="sheet ${size}">

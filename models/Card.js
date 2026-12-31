@@ -31,6 +31,7 @@ module.exports = (sequelize, DataTypes) => {
       defaultValue: null,
       comment: '發卡組織'
     },
+    tier: { type: DataTypes.STRING(20), allowNull: true, comment: '卡片等級，依發卡組織而定，見 services/cardTiers.js' },
     imageUrl: {
       type: DataTypes.STRING(500),
       allowNull: true,

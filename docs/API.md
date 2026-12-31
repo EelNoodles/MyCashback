@@ -17,14 +17,16 @@
 ## 目錄
 
 - [外部串接：回報交易](#外部串接回報交易)（5）
-- [外部串接：查詢](#外部串接查詢)（6）
+- [外部串接：回報權益](#外部串接回報權益)（2）
+- [外部串接：查詢](#外部串接查詢)（7）
 - [首頁](#首頁)（1）
 - [回饋活動](#回饋活動)（8）
 - [回饋核對](#回饋核對)（5）
 - [交易紀錄](#交易紀錄)（7）
 - [API 金鑰](#api-金鑰)（4）
 - [點數](#點數)（20）
-- [卡片與支付方式](#卡片與支付方式)（9）
+- [卡片與支付方式](#卡片與支付方式)（10）
+- [卡片權益](#卡片權益)（16）
 - [AI](#ai)（8）
 - [推播](#推播)（2）
 - [登入](#登入)（3）
@@ -649,9 +651,424 @@ curl -X DELETE 'https://你的網域/api/ingest/card-transactions/ledger-8831' \
   -H 'Authorization: Bearer mcb_你的金鑰'
 ```
 
+## 外部串接：回報權益
+
+給 AI 助理 / 自動化工具更新卡片權益與搶到的結果，使用 API 金鑰認證。
+
+### `POST /api/ingest/perks` — 新增 / 更新卡片權益
+
+**認證**：API 金鑰
+
+依 externalRef 判斷新增或更新，更新時沒帶的欄位保持不變。每一項各自成敗，結果在 `results`。
+
+**Request body**（JSON）
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `perks` * | object[] |  |
+
+```json
+{
+  "perks": [
+    {
+      "externalRef": "jcb-2027:feb-dining",
+      "title": "極緻名席：2 月餐廳",
+      "category": "dining",
+      "cards": [
+        "LINE Pay JCB 極緻卡"
+      ],
+      "openRule": {
+        "dates": [
+          "2027-02-03T11:00"
+        ]
+      },
+      "quota": "30 組/月",
+      "sourceKind": "official",
+      "verifiedAt": "2027-01-29"
+    }
+  ]
+}
+```
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `created` | integer | 新增數 |
+| `updated` | integer | 更新數 |
+| `errors` | integer | 失敗數 |
+| `results` | object[] |  |
+
+```json
+{
+  "created": 1,
+  "updated": 0,
+  "errors": 0,
+  "results": [
+    {
+      "index": 0,
+      "status": "created",
+      "id": 31,
+      "externalRef": "jcb-2027:feb-dining",
+      "title": "極緻名席：2 月餐廳"
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 400 | `PERKS_REQUIRED` | body 格式錯誤 |
+| 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
+| 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 413 | `BATCH_TOO_LARGE` | 單次最多 200 項 |
+| 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
+
+**範例**
+
+```bash
+curl -X POST 'https://你的網域/api/ingest/perks' \
+  -H 'Authorization: Bearer mcb_你的金鑰' \
+  -H 'Content-Type: application/json' \
+  -d '{"perks":[{"externalRef":"jcb-2027:feb-dining","title":"極緻名席：2 月餐廳","category":"dining","cards":["LINE Pay JCB 極緻卡"],"openRule":{"dates":["2027-02-03T11:00"]},"quota":"30 組/月","sourceKind":"official","verifiedAt":"2027-01-29"}]}'
+```
+
+### `POST /api/ingest/perk-claims` — 回報搶到 / 已使用
+
+**認證**：API 金鑰
+
+以權益的 externalRef 指定對象。
+
+**Request body**（JSON）
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `externalRef` * | string | 權益的識別碼（必填） |
+| `status` | string | claimed=搶到還沒用、used=已使用（兩者會佔次數）、missed=沒搶到、skipped=這次不搶（claimed / used / missed / skipped） |
+| `openAt` | datetime | 對應哪一次開放（ISO 8601）；同一次開放再送一次會改寫結果 |
+| `claimedAt` | datetime | 取得時間（預設開放時間，否則現在） |
+| `quantity` | integer | 次數（預設 1） |
+| `useBy` | date \| null | 使用期限；省略時依 useByRule 計算 |
+| `note` | string \| null | 備註 |
+
+```json
+{
+  "externalRef": "jcb-eternity-2027:starbucks@2",
+  "status": "claimed",
+  "openAt": "2027-01-04T10:30:00+08:00"
+}
+```
+
+**回應 201**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `id` | integer | 權益 ID |
+| `externalRef` | string \| null | 外部識別碼；重複匯入時用來更新同一筆 |
+| `title` | string | 名稱 |
+| `category` | string | 分類（lounge / transfer / travel / hotel / dining / shopping / parking / insurance / other） |
+| `categoryLabel` | string | 分類名稱 |
+| `provider` | string | network=發卡組織、bank=發卡銀行（network / bank） |
+| `cards` | object[] |  |
+| `detail` | string \| null | 說明 |
+| `threshold` | string \| null | 使用條件 |
+| `quota` | string \| null | 名額 |
+| `prep` | string \| null | 事前準備 |
+| `openRule` | PerkOpenRule | 開放登錄的時間：每月固定日、每週固定一天、指定日期，後者可與前兩者並用 |
+| `openText` | string \| null | 開放時間說明 |
+| `nextOpenAt` | datetime \| null | 下一次還搶得到的開放時間 |
+| `limits` | object[] |  |
+| `limitText` | string \| null | 次數說明 |
+| `usage` | object[] |  |
+| `exhausted` | boolean | 目前週期的次數是否已用完 |
+| `spendRule` | object[] |  |
+| `spendText` | string \| null | 消費門檻說明 |
+| `spend` | object \| null | 依交易紀錄與曆月估算；銀行以帳單週期認定 |
+| `useByRule` | string \| null | month_end=搶到後當月底前要用完（month_end） |
+| `startDate` | date \| null | 開始日 |
+| `endDate` | date \| null | 結束日 |
+| `phase` | string | 狀態（upcoming / active / ended） |
+| `remind` | boolean | 開搶前是否推播 |
+| `remindMinutes` | integer | 提前幾分鐘推播 |
+| `bookUrl` | string \| null | 登錄 / 預約網址 |
+| `sourceUrl` | string \| null | 資料來源 |
+| `sourceKind` | string \| null | official=官網、media=媒體資料未經官網確認（official / media） |
+| `verifiedAt` | date \| null | 內容查核日 |
+| `keywords` | string \| null | 商家關鍵字（換行分隔） |
+| `note` | string \| null | 備註 |
+| `claims` | PerkClaim[] |  |
+
+```json
+{
+  "id": 7,
+  "externalRef": "jcb-eternity-2027:starbucks@2",
+  "title": "星巴克大杯指定飲品半價",
+  "category": "dining",
+  "categoryLabel": "餐飲",
+  "provider": "network",
+  "cards": [
+    {
+      "id": 2,
+      "name": "LINE Pay JCB 極緻卡",
+      "issuer": "中國信託",
+      "color": "hsl(210, 70%, 55%)",
+      "imageUrl": null,
+      "network": "jcb",
+      "tierLabel": "JCB 極緻卡"
+    }
+  ],
+  "detail": null,
+  "threshold": "無",
+  "quota": "4,000 次/檔",
+  "prep": "先註冊並綁定這張卡",
+  "openRule": {
+    "days": [
+      1,
+      11,
+      21
+    ],
+    "time": "10:30",
+    "from": "2027-01-11",
+    "dates": [
+      "2027-01-04T10:30"
+    ]
+  },
+  "openText": "每月 1、11、21 日 10:30 開放",
+  "nextOpenAt": "2027-02-01T02:30:00.000Z",
+  "limits": [
+    {
+      "count": 1,
+      "per": "month"
+    },
+    {
+      "count": 3,
+      "per": "year"
+    }
+  ],
+  "limitText": "每月 1 次、每年 3 次",
+  "usage": [
+    {
+      "per": "month",
+      "count": 1,
+      "used": 1,
+      "remaining": 0
+    },
+    {
+      "per": "year",
+      "count": 3,
+      "used": 1,
+      "remaining": 2
+    }
+  ],
+  "exhausted": true,
+  "spendRule": null,
+  "spendText": null,
+  "useByRule": "month_end",
+  "startDate": "2027-01-01",
+  "endDate": "2027-12-31",
+  "phase": "active",
+  "remind": true,
+  "remindMinutes": 10,
+  "bookUrl": null,
+  "sourceUrl": "https://www.specialoffers.jcb/zh-tw/services/other/cardoffers27/",
+  "sourceKind": "official",
+  "verifiedAt": "2026-12-31",
+  "keywords": "星巴克",
+  "note": null,
+  "claims": [
+    {
+      "id": 3,
+      "status": "claimed",
+      "openAt": "2027-01-04T02:30:00.000Z",
+      "quantity": 1,
+      "claimedAt": "2027-01-04T02:30:00.000Z",
+      "usedAt": null,
+      "useBy": "2027-01-31",
+      "note": null
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 400 | `EXTERNAL_REF_REQUIRED` | 缺少 externalRef |
+| 400 | `INVALID_OPEN_AT` | 這個時間沒有開放 |
+| 400 | `NOT_OPEN_YET` | 還沒開放 |
+| 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
+| 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 404 | `NOT_FOUND` | 找不到此權益 |
+| 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
+
+**範例**
+
+```bash
+curl -X POST 'https://你的網域/api/ingest/perk-claims' \
+  -H 'Authorization: Bearer mcb_你的金鑰' \
+  -H 'Content-Type: application/json' \
+  -d '{"externalRef":"jcb-eternity-2027:starbucks@2","status":"claimed","openAt":"2027-01-04T10:30:00+08:00"}'
+```
+
 ## 外部串接：查詢
 
 給捷徑、試算表、自建工具讀取資料，使用 API 金鑰認證。
+
+### `GET /api/external/perks` — 卡片權益現況
+
+**認證**：API 金鑰
+
+接下來 45 天的開放時間、3 天內開放但還沒記錄結果的、搶到還沒用的，以及每項權益的剩餘次數與門檻進度。
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `generatedAt` | datetime | 產生時間 |
+| `openings` | PerkOpening[] |  |
+| `awaitingResult` | PerkOpening[] |  |
+| `pending` | object[] |  |
+| `perks` | Perk[] |  |
+
+```json
+{
+  "generatedAt": "2027-01-05T00:00:00.000Z",
+  "openings": [
+    {
+      "openAt": "2027-02-01T02:30:00.000Z",
+      "perks": [
+        {
+          "id": 7,
+          "title": "星巴克大杯指定飲品半價",
+          "quota": "4,000 次/檔",
+          "prep": "先註冊並綁定這張卡"
+        }
+      ]
+    }
+  ],
+  "awaitingResult": [],
+  "pending": [
+    {
+      "claimId": 3,
+      "perkId": 7,
+      "title": "星巴克大杯指定飲品半價",
+      "claimedAt": "2027-01-04T02:30:00.000Z",
+      "useBy": "2027-01-31",
+      "daysLeft": 26,
+      "note": null
+    }
+  ],
+  "perks": [
+    {
+      "id": 7,
+      "externalRef": "jcb-eternity-2027:starbucks@2",
+      "title": "星巴克大杯指定飲品半價",
+      "category": "dining",
+      "categoryLabel": "餐飲",
+      "provider": "network",
+      "cards": [
+        {
+          "id": 2,
+          "name": "LINE Pay JCB 極緻卡",
+          "issuer": "中國信託",
+          "color": "hsl(210, 70%, 55%)",
+          "imageUrl": null,
+          "network": "jcb",
+          "tierLabel": "JCB 極緻卡"
+        }
+      ],
+      "detail": null,
+      "threshold": "無",
+      "quota": "4,000 次/檔",
+      "prep": "先註冊並綁定這張卡",
+      "openRule": {
+        "days": [
+          1,
+          11,
+          21
+        ],
+        "time": "10:30",
+        "from": "2027-01-11",
+        "dates": [
+          "2027-01-04T10:30"
+        ]
+      },
+      "openText": "每月 1、11、21 日 10:30 開放",
+      "nextOpenAt": "2027-02-01T02:30:00.000Z",
+      "limits": [
+        {
+          "count": 1,
+          "per": "month"
+        },
+        {
+          "count": 3,
+          "per": "year"
+        }
+      ],
+      "limitText": "每月 1 次、每年 3 次",
+      "usage": [
+        {
+          "per": "month",
+          "count": 1,
+          "used": 1,
+          "remaining": 0
+        },
+        {
+          "per": "year",
+          "count": 3,
+          "used": 1,
+          "remaining": 2
+        }
+      ],
+      "exhausted": true,
+      "spendRule": null,
+      "spendText": null,
+      "useByRule": "month_end",
+      "startDate": "2027-01-01",
+      "endDate": "2027-12-31",
+      "phase": "active",
+      "remind": true,
+      "remindMinutes": 10,
+      "bookUrl": null,
+      "sourceUrl": "https://www.specialoffers.jcb/zh-tw/services/other/cardoffers27/",
+      "sourceKind": "official",
+      "verifiedAt": "2026-12-31",
+      "keywords": "星巴克",
+      "note": null,
+      "claims": [
+        {
+          "id": 3,
+          "status": "claimed",
+          "openAt": "2027-01-04T02:30:00.000Z",
+          "quantity": 1,
+          "claimedAt": "2027-01-04T02:30:00.000Z",
+          "usedAt": null,
+          "useBy": "2027-01-31",
+          "note": null
+        }
+      ]
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
+| 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/external/perks' \
+  -H 'Authorization: Bearer mcb_你的金鑰'
+```
 
 ### `GET /api/external/recommend` — 刷哪張最划算
 
@@ -681,6 +1098,7 @@ curl -X DELETE 'https://你的網域/api/ingest/card-transactions/ledger-8831' \
 | `at` | datetime | 以哪個時間點計算 |
 | `consideredEvents` | integer | 納入評估的進行中活動數 |
 | `options` | object[] |  |
+| `perks` | object[] |  |
 | `best` | object \| null |  |
 
 ```json
@@ -810,6 +1228,7 @@ curl -X GET 'https://你的網域/api/external/recommend?amount=1000' \
 | `rewards` | object |  |
 | `events` | object |  |
 | `points` | object |  |
+| `perks` | object |  |
 | `attention` | object[] |  |
 | `ongoingEvents` | object[] |  |
 
@@ -862,6 +1281,19 @@ curl -X GET 'https://你的網域/api/external/recommend?amount=1000' \
         }
       }
     ]
+  },
+  "perks": {
+    "count": 42,
+    "pending": 1,
+    "nextOpening": {
+      "openAt": "2026-12-01T02:30:00.000Z",
+      "count": 1,
+      "titles": [
+        "星巴克大杯指定飲品半價"
+      ]
+    },
+    "offerCount": 0,
+    "tierSuggestionCount": 0
   },
   "attention": [
     {
@@ -1367,6 +1799,7 @@ App 首頁一次取得所有統計與提醒（取代逐一抓取各點數歷史�
 | `rewards` | object |  |
 | `events` | object |  |
 | `points` | object |  |
+| `perks` | object |  |
 | `attention` | object[] |  |
 | `ongoingEvents` | object[] |  |
 
@@ -1419,6 +1852,19 @@ App 首頁一次取得所有統計與提醒（取代逐一抓取各點數歷史�
         }
       }
     ]
+  },
+  "perks": {
+    "count": 42,
+    "pending": 1,
+    "nextOpening": {
+      "openAt": "2026-12-01T02:30:00.000Z",
+      "count": 1,
+      "titles": [
+        "星巴克大杯指定飲品半價"
+      ]
+    },
+    "offerCount": 0,
+    "tierSuggestionCount": 0
   },
   "attention": [
     {
@@ -2611,6 +3057,7 @@ curl -X PUT 'https://你的網域/api/cashback/1/registration' \
 | `at` | datetime | 以哪個時間點計算 |
 | `consideredEvents` | integer | 納入評估的進行中活動數 |
 | `options` | object[] |  |
+| `perks` | object[] |  |
 
 ```json
 {
@@ -5395,12 +5842,17 @@ curl -X GET 'https://你的網域/api/expiries/alerts' \
 | `lastFour` | string \| null | 卡號末四碼（由完整卡號自動擷取） |
 | `hasPan` | boolean | 是否已儲存加密的完整卡號 |
 | `network` | string \| null | 發卡組織（visa / mastercard / jcb / amex / unionpay / other） |
+| `tier` | string \| null | 卡片等級代碼，依發卡組織而定，例如 visa：infinite（無限卡）、jcb：eternity（極緻卡）、mastercard：world（世界卡） |
+| `tierLabel` | string \| null | 卡片等級名稱 |
 | `imageUrl` | string \| null | 卡面圖片路徑 |
 | `color` | string \| null | 代表色 |
 | `aliases` | string \| null | 別名（換行分隔）；外部回報的卡片名稱符合任一別名也能對應 |
 | `note` | string \| null | 備註 |
 | `transactionCount` | integer | 此卡的交易筆數（列表時提供） |
 | `eventCount` | integer | 綁定此卡的活動數（列表時提供） |
+| `perkCount` | integer | 綁定此卡的權益數（列表時提供） |
+| `perkOfferCount` | integer | 內建目錄中符合此卡等級、還沒加入的權益數（列表時提供） |
+| `tierSuggestion` | TierSuggestion | 從卡片名稱或別名判斷出的等級 |
 
 ```json
 [
@@ -5412,12 +5864,17 @@ curl -X GET 'https://你的網域/api/expiries/alerts' \
     "lastFour": "1234",
     "hasPan": true,
     "network": "jcb",
+    "tier": "precious",
+    "tierLabel": "JCB 晶緻卡",
     "imageUrl": null,
     "color": "hsl(210,70%,55%)",
     "aliases": "Pi卡\n玉山Pi拍錢包信用卡",
     "note": null,
     "transactionCount": 42,
-    "eventCount": 3
+    "eventCount": 3,
+    "perkCount": 0,
+    "perkOfferCount": 0,
+    "tierSuggestion": null
   }
 ]
 ```
@@ -5451,6 +5908,7 @@ curl -X GET 'https://你的網域/api/tags/cards' \
 | `pan` | string | 完整卡號 13-19 碼（AES-256-GCM 加密儲存；更新時留空=不變） |
 | `removePan` | boolean | true=刪除已儲存的完整卡號 |
 | `network` | string | 發卡組織（visa / mastercard / jcb / amex / unionpay / other） |
+| `tier` | string | 卡片等級代碼（不屬於該發卡組織時會清空） |
 | `aliases` | string | 別名（換行分隔） |
 | `note` | string | 備註 |
 | `image` | file | 卡面圖片檔（multipart，最大 4MB） |
@@ -5478,12 +5936,17 @@ curl -X GET 'https://你的網域/api/tags/cards' \
 | `lastFour` | string \| null | 卡號末四碼（由完整卡號自動擷取） |
 | `hasPan` | boolean | 是否已儲存加密的完整卡號 |
 | `network` | string \| null | 發卡組織（visa / mastercard / jcb / amex / unionpay / other） |
+| `tier` | string \| null | 卡片等級代碼，依發卡組織而定，例如 visa：infinite（無限卡）、jcb：eternity（極緻卡）、mastercard：world（世界卡） |
+| `tierLabel` | string \| null | 卡片等級名稱 |
 | `imageUrl` | string \| null | 卡面圖片路徑 |
 | `color` | string \| null | 代表色 |
 | `aliases` | string \| null | 別名（換行分隔）；外部回報的卡片名稱符合任一別名也能對應 |
 | `note` | string \| null | 備註 |
 | `transactionCount` | integer | 此卡的交易筆數（列表時提供） |
 | `eventCount` | integer | 綁定此卡的活動數（列表時提供） |
+| `perkCount` | integer | 綁定此卡的權益數（列表時提供） |
+| `perkOfferCount` | integer | 內建目錄中符合此卡等級、還沒加入的權益數（列表時提供） |
+| `tierSuggestion` | TierSuggestion | 從卡片名稱或別名判斷出的等級 |
 
 ```json
 {
@@ -5494,12 +5957,17 @@ curl -X GET 'https://你的網域/api/tags/cards' \
   "lastFour": "1234",
   "hasPan": true,
   "network": "jcb",
+  "tier": "precious",
+  "tierLabel": "JCB 晶緻卡",
   "imageUrl": null,
   "color": "hsl(210,70%,55%)",
   "aliases": "Pi卡\n玉山Pi拍錢包信用卡",
   "note": null,
   "transactionCount": 42,
-  "eventCount": 3
+  "eventCount": 3,
+  "perkCount": 0,
+  "perkOfferCount": 0,
+  "tierSuggestion": null
 }
 ```
 
@@ -5541,6 +6009,7 @@ curl -X POST 'https://你的網域/api/tags/cards' \
 | `pan` | string | 完整卡號 13-19 碼（AES-256-GCM 加密儲存；更新時留空=不變） |
 | `removePan` | boolean | true=刪除已儲存的完整卡號 |
 | `network` | string | 發卡組織（visa / mastercard / jcb / amex / unionpay / other） |
+| `tier` | string | 卡片等級代碼（不屬於該發卡組織時會清空） |
 | `aliases` | string | 別名（換行分隔） |
 | `note` | string | 備註 |
 | `image` | file | 卡面圖片檔（multipart，最大 4MB） |
@@ -5563,12 +6032,17 @@ curl -X POST 'https://你的網域/api/tags/cards' \
 | `lastFour` | string \| null | 卡號末四碼（由完整卡號自動擷取） |
 | `hasPan` | boolean | 是否已儲存加密的完整卡號 |
 | `network` | string \| null | 發卡組織（visa / mastercard / jcb / amex / unionpay / other） |
+| `tier` | string \| null | 卡片等級代碼，依發卡組織而定，例如 visa：infinite（無限卡）、jcb：eternity（極緻卡）、mastercard：world（世界卡） |
+| `tierLabel` | string \| null | 卡片等級名稱 |
 | `imageUrl` | string \| null | 卡面圖片路徑 |
 | `color` | string \| null | 代表色 |
 | `aliases` | string \| null | 別名（換行分隔）；外部回報的卡片名稱符合任一別名也能對應 |
 | `note` | string \| null | 備註 |
 | `transactionCount` | integer | 此卡的交易筆數（列表時提供） |
 | `eventCount` | integer | 綁定此卡的活動數（列表時提供） |
+| `perkCount` | integer | 綁定此卡的權益數（列表時提供） |
+| `perkOfferCount` | integer | 內建目錄中符合此卡等級、還沒加入的權益數（列表時提供） |
+| `tierSuggestion` | TierSuggestion | 從卡片名稱或別名判斷出的等級 |
 
 ```json
 {
@@ -5579,12 +6053,17 @@ curl -X POST 'https://你的網域/api/tags/cards' \
   "lastFour": "1234",
   "hasPan": true,
   "network": "jcb",
+  "tier": "precious",
+  "tierLabel": "JCB 晶緻卡",
   "imageUrl": null,
   "color": "hsl(210,70%,55%)",
   "aliases": "Pi卡\n玉山Pi拍錢包信用卡",
   "note": null,
   "transactionCount": 42,
-  "eventCount": 3
+  "eventCount": 3,
+  "perkCount": 0,
+  "perkOfferCount": 0,
+  "tierSuggestion": null
 }
 ```
 
@@ -5896,6 +6375,1654 @@ curl -X PUT 'https://你的網域/api/tags/payment-methods/1' \
 
 ```bash
 curl -X DELETE 'https://你的網域/api/tags/payment-methods/1' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
+
+### `GET /api/tags/cards/tier-suggestion` — 從名稱判斷卡片等級
+
+**認證**：登入 Session
+
+例如「LINE Pay VISA 無限卡」→ VISA 無限卡。判斷不出來時為 null。
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `name` | query | string | 卡片名稱 |
+| `aliases` | query | string | 別名 |
+| `network` | query | string | 已選的發卡組織；帶入時只在該組織內判斷 |
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `suggestion` | TierSuggestion | 從卡片名稱或別名判斷出的等級 |
+
+```json
+{
+  "suggestion": {
+    "network": "visa",
+    "tier": "infinite",
+    "label": "VISA 無限卡"
+  }
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/tags/cards/tier-suggestion' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
+
+## 卡片權益
+
+卡片等級帶出的權益：開搶時間、剩餘次數、使用期限（Session）。
+
+### `GET /api/perks` — 列出權益與開搶時間
+
+**認證**：登入 Session
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `generatedAt` | datetime | 產生時間 |
+| `openings` | PerkOpening[] |  |
+| `awaitingResult` | PerkOpening[] |  |
+| `pending` | PerkClaim[] |  |
+| `perks` | Perk[] |  |
+
+```json
+{
+  "generatedAt": "2027-01-05T00:00:00.000Z",
+  "openings": [
+    {
+      "openAt": "2027-02-01T02:30:00.000Z",
+      "perks": [
+        {
+          "id": 7,
+          "title": "星巴克大杯指定飲品半價",
+          "quota": "4,000 次/檔",
+          "prep": "先註冊並綁定這張卡"
+        }
+      ]
+    }
+  ],
+  "awaitingResult": [],
+  "pending": [
+    {
+      "id": 3,
+      "status": "claimed",
+      "openAt": "2027-01-04T02:30:00.000Z",
+      "quantity": 1,
+      "claimedAt": "2027-01-04T02:30:00.000Z",
+      "usedAt": null,
+      "useBy": "2027-01-31",
+      "note": null,
+      "perkId": 7,
+      "daysLeft": 26,
+      "perk": {
+        "id": 7,
+        "title": "星巴克大杯指定飲品半價",
+        "quota": "4,000 次/檔",
+        "prep": "先註冊並綁定這張卡"
+      }
+    }
+  ],
+  "perks": [
+    {
+      "id": 7,
+      "externalRef": "jcb-eternity-2027:starbucks@2",
+      "title": "星巴克大杯指定飲品半價",
+      "category": "dining",
+      "categoryLabel": "餐飲",
+      "provider": "network",
+      "cards": [
+        {
+          "id": 2,
+          "name": "LINE Pay JCB 極緻卡",
+          "issuer": "中國信託",
+          "color": "hsl(210, 70%, 55%)",
+          "imageUrl": null,
+          "network": "jcb",
+          "tierLabel": "JCB 極緻卡"
+        }
+      ],
+      "detail": null,
+      "threshold": "無",
+      "quota": "4,000 次/檔",
+      "prep": "先註冊並綁定這張卡",
+      "openRule": {
+        "days": [
+          1,
+          11,
+          21
+        ],
+        "time": "10:30",
+        "from": "2027-01-11",
+        "dates": [
+          "2027-01-04T10:30"
+        ]
+      },
+      "openText": "每月 1、11、21 日 10:30 開放",
+      "nextOpenAt": "2027-02-01T02:30:00.000Z",
+      "limits": [
+        {
+          "count": 1,
+          "per": "month"
+        },
+        {
+          "count": 3,
+          "per": "year"
+        }
+      ],
+      "limitText": "每月 1 次、每年 3 次",
+      "usage": [
+        {
+          "per": "month",
+          "count": 1,
+          "used": 1,
+          "remaining": 0
+        },
+        {
+          "per": "year",
+          "count": 3,
+          "used": 1,
+          "remaining": 2
+        }
+      ],
+      "exhausted": true,
+      "spendRule": null,
+      "spendText": null,
+      "useByRule": "month_end",
+      "startDate": "2027-01-01",
+      "endDate": "2027-12-31",
+      "phase": "active",
+      "remind": true,
+      "remindMinutes": 10,
+      "bookUrl": null,
+      "sourceUrl": "https://www.specialoffers.jcb/zh-tw/services/other/cardoffers27/",
+      "sourceKind": "official",
+      "verifiedAt": "2026-12-31",
+      "keywords": "星巴克",
+      "note": null,
+      "claims": [
+        {
+          "id": 3,
+          "status": "claimed",
+          "openAt": "2027-01-04T02:30:00.000Z",
+          "quantity": 1,
+          "claimedAt": "2027-01-04T02:30:00.000Z",
+          "usedAt": null,
+          "useBy": "2027-01-31",
+          "note": null
+        }
+      ]
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/perks' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
+
+### `POST /api/perks` — 新增權益
+
+**認證**：登入 Session
+
+**Request body**（JSON）
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `title` | string | 名稱（新增時必填） |
+| `category` | string | 分類（lounge / transfer / travel / hotel / dining / shopping / parking / insurance / other） |
+| `provider` | string | network=發卡組織、bank=發卡銀行（network / bank） |
+| `detail` | string | 說明 |
+| `threshold` | string | 使用條件 |
+| `quota` | string | 名額 |
+| `prep` | string | 事前準備 |
+| `openRule` | PerkOpenRule | 開放登錄的時間：每月固定日、每週固定一天、指定日期，後者可與前兩者並用 |
+| `limits` | object[] |  |
+| `spendRule` | object[] |  |
+| `useByRule` | string \| null | month_end=搶到後當月底前要用完（month_end） |
+| `startDate` | date \| null | 開始日 |
+| `endDate` | date \| null | 結束日 |
+| `remind` | boolean | 開搶前是否推播 |
+| `remindMinutes` | integer | 提前幾分鐘（1-10080） |
+| `bookUrl` | string | 登錄 / 預約網址 |
+| `sourceUrl` | string | 資料來源 |
+| `sourceKind` | string \| null | official=官網、media=媒體資料未經官網確認（official / media） |
+| `verifiedAt` | date \| null | 內容查核日 |
+| `keywords` | string | 商家關鍵字（換行或逗號分隔） |
+| `note` | string | 備註 |
+| `cardIds` | integer[] |  |
+
+```json
+{
+  "title": "機場貴賓室免費",
+  "cardIds": [
+    1,
+    2
+  ],
+  "category": "lounge",
+  "provider": "bank",
+  "limits": [
+    {
+      "count": 4,
+      "per": "year"
+    }
+  ],
+  "spendRule": [
+    {
+      "months": 1,
+      "amount": 20000
+    },
+    {
+      "months": 3,
+      "amount": 100000
+    }
+  ],
+  "startDate": "2027-01-01",
+  "endDate": "2027-12-31"
+}
+```
+
+**回應 201**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `id` | integer | 權益 ID |
+| `externalRef` | string \| null | 外部識別碼；重複匯入時用來更新同一筆 |
+| `title` | string | 名稱 |
+| `category` | string | 分類（lounge / transfer / travel / hotel / dining / shopping / parking / insurance / other） |
+| `categoryLabel` | string | 分類名稱 |
+| `provider` | string | network=發卡組織、bank=發卡銀行（network / bank） |
+| `cards` | object[] |  |
+| `detail` | string \| null | 說明 |
+| `threshold` | string \| null | 使用條件 |
+| `quota` | string \| null | 名額 |
+| `prep` | string \| null | 事前準備 |
+| `openRule` | PerkOpenRule | 開放登錄的時間：每月固定日、每週固定一天、指定日期，後者可與前兩者並用 |
+| `openText` | string \| null | 開放時間說明 |
+| `nextOpenAt` | datetime \| null | 下一次還搶得到的開放時間 |
+| `limits` | object[] |  |
+| `limitText` | string \| null | 次數說明 |
+| `usage` | object[] |  |
+| `exhausted` | boolean | 目前週期的次數是否已用完 |
+| `spendRule` | object[] |  |
+| `spendText` | string \| null | 消費門檻說明 |
+| `spend` | object \| null | 依交易紀錄與曆月估算；銀行以帳單週期認定 |
+| `useByRule` | string \| null | month_end=搶到後當月底前要用完（month_end） |
+| `startDate` | date \| null | 開始日 |
+| `endDate` | date \| null | 結束日 |
+| `phase` | string | 狀態（upcoming / active / ended） |
+| `remind` | boolean | 開搶前是否推播 |
+| `remindMinutes` | integer | 提前幾分鐘推播 |
+| `bookUrl` | string \| null | 登錄 / 預約網址 |
+| `sourceUrl` | string \| null | 資料來源 |
+| `sourceKind` | string \| null | official=官網、media=媒體資料未經官網確認（official / media） |
+| `verifiedAt` | date \| null | 內容查核日 |
+| `keywords` | string \| null | 商家關鍵字（換行分隔） |
+| `note` | string \| null | 備註 |
+| `claims` | PerkClaim[] |  |
+
+```json
+{
+  "id": 7,
+  "externalRef": "jcb-eternity-2027:starbucks@2",
+  "title": "星巴克大杯指定飲品半價",
+  "category": "dining",
+  "categoryLabel": "餐飲",
+  "provider": "network",
+  "cards": [
+    {
+      "id": 2,
+      "name": "LINE Pay JCB 極緻卡",
+      "issuer": "中國信託",
+      "color": "hsl(210, 70%, 55%)",
+      "imageUrl": null,
+      "network": "jcb",
+      "tierLabel": "JCB 極緻卡"
+    }
+  ],
+  "detail": null,
+  "threshold": "無",
+  "quota": "4,000 次/檔",
+  "prep": "先註冊並綁定這張卡",
+  "openRule": {
+    "days": [
+      1,
+      11,
+      21
+    ],
+    "time": "10:30",
+    "from": "2027-01-11",
+    "dates": [
+      "2027-01-04T10:30"
+    ]
+  },
+  "openText": "每月 1、11、21 日 10:30 開放",
+  "nextOpenAt": "2027-02-01T02:30:00.000Z",
+  "limits": [
+    {
+      "count": 1,
+      "per": "month"
+    },
+    {
+      "count": 3,
+      "per": "year"
+    }
+  ],
+  "limitText": "每月 1 次、每年 3 次",
+  "usage": [
+    {
+      "per": "month",
+      "count": 1,
+      "used": 1,
+      "remaining": 0
+    },
+    {
+      "per": "year",
+      "count": 3,
+      "used": 1,
+      "remaining": 2
+    }
+  ],
+  "exhausted": true,
+  "spendRule": null,
+  "spendText": null,
+  "useByRule": "month_end",
+  "startDate": "2027-01-01",
+  "endDate": "2027-12-31",
+  "phase": "active",
+  "remind": true,
+  "remindMinutes": 10,
+  "bookUrl": null,
+  "sourceUrl": "https://www.specialoffers.jcb/zh-tw/services/other/cardoffers27/",
+  "sourceKind": "official",
+  "verifiedAt": "2026-12-31",
+  "keywords": "星巴克",
+  "note": null,
+  "claims": [
+    {
+      "id": 3,
+      "status": "claimed",
+      "openAt": "2027-01-04T02:30:00.000Z",
+      "quantity": 1,
+      "claimedAt": "2027-01-04T02:30:00.000Z",
+      "usedAt": null,
+      "useBy": "2027-01-31",
+      "note": null
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 400 | `TITLE_REQUIRED` | 缺少名稱 |
+| 400 | `INVALID_OPEN_RULE` | 開放時間格式錯誤 |
+| 400 | `INVALID_LIMITS` | 次數限制錯誤 |
+| 400 | `INVALID_SPEND_RULE` | 消費門檻錯誤 |
+| 400 | `INVALID_PERIOD` | 結束日早於開始日 |
+| 400 | `INVALID_CARD` | 找不到指定的卡片 |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+
+**範例**
+
+```bash
+curl -X POST 'https://你的網域/api/perks' \
+  -H 'Cookie: session=<登入後的 session cookie>' \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"機場貴賓室免費","cardIds":[1,2],"category":"lounge","provider":"bank","limits":[{"count":4,"per":"year"}],"spendRule":[{"months":1,"amount":20000},{"months":3,"amount":100000}],"startDate":"2027-01-01","endDate":"2027-12-31"}'
+```
+
+### `GET /api/perks/catalog` — 內建權益目錄
+
+**認證**：登入 Session
+
+只列出符合使用者卡片等級的權益；`tierSuggestions` 是名稱看得出等級、但還沒設定的卡片。
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `packs` | object[] |  |
+| `tierSuggestions` | object[] |  |
+
+```json
+{
+  "packs": [
+    {
+      "key": "jcb-eternity-2027@2",
+      "title": "JCB 極緻卡 2027 權益",
+      "shared": false,
+      "cards": [
+        {
+          "id": 2,
+          "name": "LINE Pay JCB 極緻卡"
+        }
+      ],
+      "items": [
+        {
+          "externalRef": "jcb-eternity-2027:starbucks@2",
+          "title": "星巴克大杯指定飲品半價",
+          "openText": "每月 1、11、21 日 10:30 開放",
+          "added": false
+        }
+      ]
+    }
+  ],
+  "tierSuggestions": []
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/perks/catalog' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
+
+### `POST /api/perks/catalog` — 從目錄加入權益
+
+**認證**：登入 Session
+
+已加入過的不會重複新增，也不會覆蓋你改過的內容。
+
+**Request body**（JSON）
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `refs` * | string[] |  |
+
+```json
+{
+  "refs": [
+    "jcb-eternity-2027:starbucks@2"
+  ]
+}
+```
+
+**回應 201**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `added` | integer | 新增數 |
+
+```json
+{
+  "added": 1
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 400 | `REFS_REQUIRED` | 沒有選擇任何權益 |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+
+**範例**
+
+```bash
+curl -X POST 'https://你的網域/api/perks/catalog' \
+  -H 'Cookie: session=<登入後的 session cookie>' \
+  -H 'Content-Type: application/json' \
+  -d '{"refs":["jcb-eternity-2027:starbucks@2"]}'
+```
+
+### `POST /api/perks/import` — 匯入權益（貼上 JSON）
+
+**認證**：登入 Session
+
+規則與 `/api/ingest/perks` 相同。
+
+**Request body**（JSON）
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `perks` * | object[] |  |
+
+```json
+{
+  "perks": [
+    {
+      "externalRef": "jcb-2027:feb-dining",
+      "title": "極緻名席：2 月餐廳",
+      "category": "dining",
+      "cards": [
+        "LINE Pay JCB 極緻卡"
+      ],
+      "openRule": {
+        "dates": [
+          "2027-02-03T11:00"
+        ]
+      },
+      "quota": "30 組/月",
+      "sourceKind": "official",
+      "verifiedAt": "2027-01-29"
+    }
+  ]
+}
+```
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `created` | integer | 新增數 |
+| `updated` | integer | 更新數 |
+| `errors` | integer | 失敗數 |
+| `results` | object[] |  |
+
+```json
+{
+  "created": 1,
+  "updated": 0,
+  "errors": 0,
+  "results": [
+    {
+      "index": 0,
+      "status": "created",
+      "id": 31,
+      "externalRef": "jcb-2027:feb-dining",
+      "title": "極緻名席：2 月餐廳"
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 400 | `PERKS_REQUIRED` | body 格式錯誤 |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+| 413 | `BATCH_TOO_LARGE` | 單次最多 200 項 |
+
+**範例**
+
+```bash
+curl -X POST 'https://你的網域/api/perks/import' \
+  -H 'Cookie: session=<登入後的 session cookie>' \
+  -H 'Content-Type: application/json' \
+  -d '{"perks":[{"externalRef":"jcb-2027:feb-dining","title":"極緻名席：2 月餐廳","category":"dining","cards":["LINE Pay JCB 極緻卡"],"openRule":{"dates":["2027-02-03T11:00"]},"quota":"30 組/月","sourceKind":"official","verifiedAt":"2027-01-29"}]}'
+```
+
+### `GET /api/perks/brief` — 現況文字摘要
+
+**認證**：登入 Session
+
+可直接貼給 AI 助理的現況說明，附上匯入格式。
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `text` | string | 摘要 |
+
+```json
+{
+  "text": "我的卡片權益現況（MyCashback，2027-01-05（二）08:00）\n…"
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/perks/brief' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
+
+### `GET /api/perks/calendar` — 取得行事曆訂閱網址
+
+**認證**：登入 Session
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `url` | string \| null | 訂閱網址；尚未啟用時為 null |
+
+```json
+{
+  "url": "https://example.com/api/calendar/perks/3f2a….ics"
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/perks/calendar' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
+
+### `POST /api/perks/calendar` — 啟用或更換行事曆網址
+
+**認證**：登入 Session
+
+每次呼叫都會產生新網址，舊網址立即失效。
+
+**回應 201**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `url` | string | 訂閱網址 |
+
+```json
+{
+  "url": "https://example.com/api/calendar/perks/3f2a….ics"
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+
+**範例**
+
+```bash
+curl -X POST 'https://你的網域/api/perks/calendar' \
+  -H 'Cookie: session=<登入後的 session cookie>' \
+  -H 'Content-Type: application/json' \
+  -d '{}'
+```
+
+### `DELETE /api/perks/calendar` — 停用行事曆訂閱
+
+**認證**：登入 Session
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `ok` | boolean | 固定為 true |
+
+```json
+{
+  "ok": true
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+
+**範例**
+
+```bash
+curl -X DELETE 'https://你的網域/api/perks/calendar' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
+
+### `GET /api/calendar/perks/{token}.ics` — 行事曆訂閱內容（iCalendar）
+
+**認證**：公開
+
+給 Google 日曆、iPhone 行事曆訂閱。網址中的隨機代碼就是憑證，請勿公開。內容為往後 90 天的開搶時間與使用期限。
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `token` * | path | string | 訂閱代碼 |
+
+**回應 200**
+
+```json
+BEGIN:VCALENDAR…
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 404 | `NOT_FOUND` | 網址無效或已停用 |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/calendar/perks/1.ics'
+```
+
+### `GET /api/perks/{id}` — 取得單一權益
+
+**認證**：登入 Session
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `id` * | path | integer | 權益 ID |
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `id` | integer | 權益 ID |
+| `externalRef` | string \| null | 外部識別碼；重複匯入時用來更新同一筆 |
+| `title` | string | 名稱 |
+| `category` | string | 分類（lounge / transfer / travel / hotel / dining / shopping / parking / insurance / other） |
+| `categoryLabel` | string | 分類名稱 |
+| `provider` | string | network=發卡組織、bank=發卡銀行（network / bank） |
+| `cards` | object[] |  |
+| `detail` | string \| null | 說明 |
+| `threshold` | string \| null | 使用條件 |
+| `quota` | string \| null | 名額 |
+| `prep` | string \| null | 事前準備 |
+| `openRule` | PerkOpenRule | 開放登錄的時間：每月固定日、每週固定一天、指定日期，後者可與前兩者並用 |
+| `openText` | string \| null | 開放時間說明 |
+| `nextOpenAt` | datetime \| null | 下一次還搶得到的開放時間 |
+| `limits` | object[] |  |
+| `limitText` | string \| null | 次數說明 |
+| `usage` | object[] |  |
+| `exhausted` | boolean | 目前週期的次數是否已用完 |
+| `spendRule` | object[] |  |
+| `spendText` | string \| null | 消費門檻說明 |
+| `spend` | object \| null | 依交易紀錄與曆月估算；銀行以帳單週期認定 |
+| `useByRule` | string \| null | month_end=搶到後當月底前要用完（month_end） |
+| `startDate` | date \| null | 開始日 |
+| `endDate` | date \| null | 結束日 |
+| `phase` | string | 狀態（upcoming / active / ended） |
+| `remind` | boolean | 開搶前是否推播 |
+| `remindMinutes` | integer | 提前幾分鐘推播 |
+| `bookUrl` | string \| null | 登錄 / 預約網址 |
+| `sourceUrl` | string \| null | 資料來源 |
+| `sourceKind` | string \| null | official=官網、media=媒體資料未經官網確認（official / media） |
+| `verifiedAt` | date \| null | 內容查核日 |
+| `keywords` | string \| null | 商家關鍵字（換行分隔） |
+| `note` | string \| null | 備註 |
+| `claims` | PerkClaim[] |  |
+
+```json
+{
+  "id": 7,
+  "externalRef": "jcb-eternity-2027:starbucks@2",
+  "title": "星巴克大杯指定飲品半價",
+  "category": "dining",
+  "categoryLabel": "餐飲",
+  "provider": "network",
+  "cards": [
+    {
+      "id": 2,
+      "name": "LINE Pay JCB 極緻卡",
+      "issuer": "中國信託",
+      "color": "hsl(210, 70%, 55%)",
+      "imageUrl": null,
+      "network": "jcb",
+      "tierLabel": "JCB 極緻卡"
+    }
+  ],
+  "detail": null,
+  "threshold": "無",
+  "quota": "4,000 次/檔",
+  "prep": "先註冊並綁定這張卡",
+  "openRule": {
+    "days": [
+      1,
+      11,
+      21
+    ],
+    "time": "10:30",
+    "from": "2027-01-11",
+    "dates": [
+      "2027-01-04T10:30"
+    ]
+  },
+  "openText": "每月 1、11、21 日 10:30 開放",
+  "nextOpenAt": "2027-02-01T02:30:00.000Z",
+  "limits": [
+    {
+      "count": 1,
+      "per": "month"
+    },
+    {
+      "count": 3,
+      "per": "year"
+    }
+  ],
+  "limitText": "每月 1 次、每年 3 次",
+  "usage": [
+    {
+      "per": "month",
+      "count": 1,
+      "used": 1,
+      "remaining": 0
+    },
+    {
+      "per": "year",
+      "count": 3,
+      "used": 1,
+      "remaining": 2
+    }
+  ],
+  "exhausted": true,
+  "spendRule": null,
+  "spendText": null,
+  "useByRule": "month_end",
+  "startDate": "2027-01-01",
+  "endDate": "2027-12-31",
+  "phase": "active",
+  "remind": true,
+  "remindMinutes": 10,
+  "bookUrl": null,
+  "sourceUrl": "https://www.specialoffers.jcb/zh-tw/services/other/cardoffers27/",
+  "sourceKind": "official",
+  "verifiedAt": "2026-12-31",
+  "keywords": "星巴克",
+  "note": null,
+  "claims": [
+    {
+      "id": 3,
+      "status": "claimed",
+      "openAt": "2027-01-04T02:30:00.000Z",
+      "quantity": 1,
+      "claimedAt": "2027-01-04T02:30:00.000Z",
+      "usedAt": null,
+      "useBy": "2027-01-31",
+      "note": null
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+| 404 | `NOT_FOUND` | 找不到此權益 |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/perks/1' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
+
+### `PUT /api/perks/{id}` — 修改權益
+
+**認證**：登入 Session
+
+只更新有帶的欄位。
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `id` * | path | integer | 權益 ID |
+
+**Request body**（JSON）
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `title` | string | 名稱（新增時必填） |
+| `category` | string | 分類（lounge / transfer / travel / hotel / dining / shopping / parking / insurance / other） |
+| `provider` | string | network=發卡組織、bank=發卡銀行（network / bank） |
+| `detail` | string | 說明 |
+| `threshold` | string | 使用條件 |
+| `quota` | string | 名額 |
+| `prep` | string | 事前準備 |
+| `openRule` | PerkOpenRule | 開放登錄的時間：每月固定日、每週固定一天、指定日期，後者可與前兩者並用 |
+| `limits` | object[] |  |
+| `spendRule` | object[] |  |
+| `useByRule` | string \| null | month_end=搶到後當月底前要用完（month_end） |
+| `startDate` | date \| null | 開始日 |
+| `endDate` | date \| null | 結束日 |
+| `remind` | boolean | 開搶前是否推播 |
+| `remindMinutes` | integer | 提前幾分鐘（1-10080） |
+| `bookUrl` | string | 登錄 / 預約網址 |
+| `sourceUrl` | string | 資料來源 |
+| `sourceKind` | string \| null | official=官網、media=媒體資料未經官網確認（official / media） |
+| `verifiedAt` | date \| null | 內容查核日 |
+| `keywords` | string | 商家關鍵字（換行或逗號分隔） |
+| `note` | string | 備註 |
+| `cardIds` | integer[] |  |
+
+```json
+{
+  "remind": true,
+  "remindMinutes": 30
+}
+```
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `id` | integer | 權益 ID |
+| `externalRef` | string \| null | 外部識別碼；重複匯入時用來更新同一筆 |
+| `title` | string | 名稱 |
+| `category` | string | 分類（lounge / transfer / travel / hotel / dining / shopping / parking / insurance / other） |
+| `categoryLabel` | string | 分類名稱 |
+| `provider` | string | network=發卡組織、bank=發卡銀行（network / bank） |
+| `cards` | object[] |  |
+| `detail` | string \| null | 說明 |
+| `threshold` | string \| null | 使用條件 |
+| `quota` | string \| null | 名額 |
+| `prep` | string \| null | 事前準備 |
+| `openRule` | PerkOpenRule | 開放登錄的時間：每月固定日、每週固定一天、指定日期，後者可與前兩者並用 |
+| `openText` | string \| null | 開放時間說明 |
+| `nextOpenAt` | datetime \| null | 下一次還搶得到的開放時間 |
+| `limits` | object[] |  |
+| `limitText` | string \| null | 次數說明 |
+| `usage` | object[] |  |
+| `exhausted` | boolean | 目前週期的次數是否已用完 |
+| `spendRule` | object[] |  |
+| `spendText` | string \| null | 消費門檻說明 |
+| `spend` | object \| null | 依交易紀錄與曆月估算；銀行以帳單週期認定 |
+| `useByRule` | string \| null | month_end=搶到後當月底前要用完（month_end） |
+| `startDate` | date \| null | 開始日 |
+| `endDate` | date \| null | 結束日 |
+| `phase` | string | 狀態（upcoming / active / ended） |
+| `remind` | boolean | 開搶前是否推播 |
+| `remindMinutes` | integer | 提前幾分鐘推播 |
+| `bookUrl` | string \| null | 登錄 / 預約網址 |
+| `sourceUrl` | string \| null | 資料來源 |
+| `sourceKind` | string \| null | official=官網、media=媒體資料未經官網確認（official / media） |
+| `verifiedAt` | date \| null | 內容查核日 |
+| `keywords` | string \| null | 商家關鍵字（換行分隔） |
+| `note` | string \| null | 備註 |
+| `claims` | PerkClaim[] |  |
+
+```json
+{
+  "id": 7,
+  "externalRef": "jcb-eternity-2027:starbucks@2",
+  "title": "星巴克大杯指定飲品半價",
+  "category": "dining",
+  "categoryLabel": "餐飲",
+  "provider": "network",
+  "cards": [
+    {
+      "id": 2,
+      "name": "LINE Pay JCB 極緻卡",
+      "issuer": "中國信託",
+      "color": "hsl(210, 70%, 55%)",
+      "imageUrl": null,
+      "network": "jcb",
+      "tierLabel": "JCB 極緻卡"
+    }
+  ],
+  "detail": null,
+  "threshold": "無",
+  "quota": "4,000 次/檔",
+  "prep": "先註冊並綁定這張卡",
+  "openRule": {
+    "days": [
+      1,
+      11,
+      21
+    ],
+    "time": "10:30",
+    "from": "2027-01-11",
+    "dates": [
+      "2027-01-04T10:30"
+    ]
+  },
+  "openText": "每月 1、11、21 日 10:30 開放",
+  "nextOpenAt": "2027-02-01T02:30:00.000Z",
+  "limits": [
+    {
+      "count": 1,
+      "per": "month"
+    },
+    {
+      "count": 3,
+      "per": "year"
+    }
+  ],
+  "limitText": "每月 1 次、每年 3 次",
+  "usage": [
+    {
+      "per": "month",
+      "count": 1,
+      "used": 1,
+      "remaining": 0
+    },
+    {
+      "per": "year",
+      "count": 3,
+      "used": 1,
+      "remaining": 2
+    }
+  ],
+  "exhausted": true,
+  "spendRule": null,
+  "spendText": null,
+  "useByRule": "month_end",
+  "startDate": "2027-01-01",
+  "endDate": "2027-12-31",
+  "phase": "active",
+  "remind": true,
+  "remindMinutes": 10,
+  "bookUrl": null,
+  "sourceUrl": "https://www.specialoffers.jcb/zh-tw/services/other/cardoffers27/",
+  "sourceKind": "official",
+  "verifiedAt": "2026-12-31",
+  "keywords": "星巴克",
+  "note": null,
+  "claims": [
+    {
+      "id": 3,
+      "status": "claimed",
+      "openAt": "2027-01-04T02:30:00.000Z",
+      "quantity": 1,
+      "claimedAt": "2027-01-04T02:30:00.000Z",
+      "usedAt": null,
+      "useBy": "2027-01-31",
+      "note": null
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 400 | `TITLE_REQUIRED` | 缺少名稱 |
+| 400 | `INVALID_OPEN_RULE` | 開放時間格式錯誤 |
+| 400 | `INVALID_LIMITS` | 次數限制錯誤 |
+| 400 | `INVALID_SPEND_RULE` | 消費門檻錯誤 |
+| 400 | `INVALID_PERIOD` | 結束日早於開始日 |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+| 404 | `NOT_FOUND` | 找不到此權益 |
+
+**範例**
+
+```bash
+curl -X PUT 'https://你的網域/api/perks/1' \
+  -H 'Cookie: session=<登入後的 session cookie>' \
+  -H 'Content-Type: application/json' \
+  -d '{"remind":true,"remindMinutes":30}'
+```
+
+### `DELETE /api/perks/{id}` — 刪除權益
+
+**認證**：登入 Session
+
+同時刪除使用紀錄。
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `id` * | path | integer | 權益 ID |
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `ok` | boolean | 固定為 true |
+
+```json
+{
+  "ok": true
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+| 404 | `NOT_FOUND` | 找不到此權益 |
+
+**範例**
+
+```bash
+curl -X DELETE 'https://你的網域/api/perks/1' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
+
+### `POST /api/perks/{id}/claims` — 記錄搶到 / 使用
+
+**認證**：登入 Session
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `id` * | path | integer | 權益 ID |
+
+**Request body**（JSON）
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `status` | string | claimed=搶到還沒用、used=已使用（兩者會佔次數）、missed=沒搶到、skipped=這次不搶（claimed / used / missed / skipped） |
+| `openAt` | datetime | 對應哪一次開放（ISO 8601）；同一次開放再送一次會改寫結果 |
+| `claimedAt` | datetime | 取得時間（預設開放時間，否則現在） |
+| `quantity` | integer | 次數（預設 1） |
+| `useBy` | date \| null | 使用期限；省略時依 useByRule 計算 |
+| `note` | string \| null | 備註 |
+
+```json
+{
+  "status": "claimed",
+  "openAt": "2027-01-04T10:30:00+08:00"
+}
+```
+
+**回應 201**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `id` | integer | 權益 ID |
+| `externalRef` | string \| null | 外部識別碼；重複匯入時用來更新同一筆 |
+| `title` | string | 名稱 |
+| `category` | string | 分類（lounge / transfer / travel / hotel / dining / shopping / parking / insurance / other） |
+| `categoryLabel` | string | 分類名稱 |
+| `provider` | string | network=發卡組織、bank=發卡銀行（network / bank） |
+| `cards` | object[] |  |
+| `detail` | string \| null | 說明 |
+| `threshold` | string \| null | 使用條件 |
+| `quota` | string \| null | 名額 |
+| `prep` | string \| null | 事前準備 |
+| `openRule` | PerkOpenRule | 開放登錄的時間：每月固定日、每週固定一天、指定日期，後者可與前兩者並用 |
+| `openText` | string \| null | 開放時間說明 |
+| `nextOpenAt` | datetime \| null | 下一次還搶得到的開放時間 |
+| `limits` | object[] |  |
+| `limitText` | string \| null | 次數說明 |
+| `usage` | object[] |  |
+| `exhausted` | boolean | 目前週期的次數是否已用完 |
+| `spendRule` | object[] |  |
+| `spendText` | string \| null | 消費門檻說明 |
+| `spend` | object \| null | 依交易紀錄與曆月估算；銀行以帳單週期認定 |
+| `useByRule` | string \| null | month_end=搶到後當月底前要用完（month_end） |
+| `startDate` | date \| null | 開始日 |
+| `endDate` | date \| null | 結束日 |
+| `phase` | string | 狀態（upcoming / active / ended） |
+| `remind` | boolean | 開搶前是否推播 |
+| `remindMinutes` | integer | 提前幾分鐘推播 |
+| `bookUrl` | string \| null | 登錄 / 預約網址 |
+| `sourceUrl` | string \| null | 資料來源 |
+| `sourceKind` | string \| null | official=官網、media=媒體資料未經官網確認（official / media） |
+| `verifiedAt` | date \| null | 內容查核日 |
+| `keywords` | string \| null | 商家關鍵字（換行分隔） |
+| `note` | string \| null | 備註 |
+| `claims` | PerkClaim[] |  |
+
+```json
+{
+  "id": 7,
+  "externalRef": "jcb-eternity-2027:starbucks@2",
+  "title": "星巴克大杯指定飲品半價",
+  "category": "dining",
+  "categoryLabel": "餐飲",
+  "provider": "network",
+  "cards": [
+    {
+      "id": 2,
+      "name": "LINE Pay JCB 極緻卡",
+      "issuer": "中國信託",
+      "color": "hsl(210, 70%, 55%)",
+      "imageUrl": null,
+      "network": "jcb",
+      "tierLabel": "JCB 極緻卡"
+    }
+  ],
+  "detail": null,
+  "threshold": "無",
+  "quota": "4,000 次/檔",
+  "prep": "先註冊並綁定這張卡",
+  "openRule": {
+    "days": [
+      1,
+      11,
+      21
+    ],
+    "time": "10:30",
+    "from": "2027-01-11",
+    "dates": [
+      "2027-01-04T10:30"
+    ]
+  },
+  "openText": "每月 1、11、21 日 10:30 開放",
+  "nextOpenAt": "2027-02-01T02:30:00.000Z",
+  "limits": [
+    {
+      "count": 1,
+      "per": "month"
+    },
+    {
+      "count": 3,
+      "per": "year"
+    }
+  ],
+  "limitText": "每月 1 次、每年 3 次",
+  "usage": [
+    {
+      "per": "month",
+      "count": 1,
+      "used": 1,
+      "remaining": 0
+    },
+    {
+      "per": "year",
+      "count": 3,
+      "used": 1,
+      "remaining": 2
+    }
+  ],
+  "exhausted": true,
+  "spendRule": null,
+  "spendText": null,
+  "useByRule": "month_end",
+  "startDate": "2027-01-01",
+  "endDate": "2027-12-31",
+  "phase": "active",
+  "remind": true,
+  "remindMinutes": 10,
+  "bookUrl": null,
+  "sourceUrl": "https://www.specialoffers.jcb/zh-tw/services/other/cardoffers27/",
+  "sourceKind": "official",
+  "verifiedAt": "2026-12-31",
+  "keywords": "星巴克",
+  "note": null,
+  "claims": [
+    {
+      "id": 3,
+      "status": "claimed",
+      "openAt": "2027-01-04T02:30:00.000Z",
+      "quantity": 1,
+      "claimedAt": "2027-01-04T02:30:00.000Z",
+      "usedAt": null,
+      "useBy": "2027-01-31",
+      "note": null
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 400 | `INVALID_OPEN_AT` | 這個時間沒有開放 |
+| 400 | `NOT_OPEN_YET` | 還沒開放，只能先標記 skipped |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+| 404 | `NOT_FOUND` | 找不到此權益 |
+
+**範例**
+
+```bash
+curl -X POST 'https://你的網域/api/perks/1/claims' \
+  -H 'Cookie: session=<登入後的 session cookie>' \
+  -H 'Content-Type: application/json' \
+  -d '{"status":"claimed","openAt":"2027-01-04T10:30:00+08:00"}'
+```
+
+### `PUT /api/perks/{id}/claims/{cid}` — 修改紀錄
+
+**認證**：登入 Session
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `id` * | path | integer | 權益 ID |
+| `cid` * | path | integer | 紀錄 ID |
+
+**Request body**（JSON）
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `status` | string | claimed=搶到還沒用、used=已使用（兩者會佔次數）、missed=沒搶到、skipped=這次不搶（claimed / used / missed / skipped） |
+| `claimedAt` | datetime | 取得時間（預設開放時間，否則現在） |
+| `quantity` | integer | 次數（預設 1） |
+| `useBy` | date \| null | 使用期限；省略時依 useByRule 計算 |
+| `note` | string \| null | 備註 |
+| `usedAt` | datetime \| null | 使用時間 |
+
+```json
+{
+  "status": "used"
+}
+```
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `id` | integer | 權益 ID |
+| `externalRef` | string \| null | 外部識別碼；重複匯入時用來更新同一筆 |
+| `title` | string | 名稱 |
+| `category` | string | 分類（lounge / transfer / travel / hotel / dining / shopping / parking / insurance / other） |
+| `categoryLabel` | string | 分類名稱 |
+| `provider` | string | network=發卡組織、bank=發卡銀行（network / bank） |
+| `cards` | object[] |  |
+| `detail` | string \| null | 說明 |
+| `threshold` | string \| null | 使用條件 |
+| `quota` | string \| null | 名額 |
+| `prep` | string \| null | 事前準備 |
+| `openRule` | PerkOpenRule | 開放登錄的時間：每月固定日、每週固定一天、指定日期，後者可與前兩者並用 |
+| `openText` | string \| null | 開放時間說明 |
+| `nextOpenAt` | datetime \| null | 下一次還搶得到的開放時間 |
+| `limits` | object[] |  |
+| `limitText` | string \| null | 次數說明 |
+| `usage` | object[] |  |
+| `exhausted` | boolean | 目前週期的次數是否已用完 |
+| `spendRule` | object[] |  |
+| `spendText` | string \| null | 消費門檻說明 |
+| `spend` | object \| null | 依交易紀錄與曆月估算；銀行以帳單週期認定 |
+| `useByRule` | string \| null | month_end=搶到後當月底前要用完（month_end） |
+| `startDate` | date \| null | 開始日 |
+| `endDate` | date \| null | 結束日 |
+| `phase` | string | 狀態（upcoming / active / ended） |
+| `remind` | boolean | 開搶前是否推播 |
+| `remindMinutes` | integer | 提前幾分鐘推播 |
+| `bookUrl` | string \| null | 登錄 / 預約網址 |
+| `sourceUrl` | string \| null | 資料來源 |
+| `sourceKind` | string \| null | official=官網、media=媒體資料未經官網確認（official / media） |
+| `verifiedAt` | date \| null | 內容查核日 |
+| `keywords` | string \| null | 商家關鍵字（換行分隔） |
+| `note` | string \| null | 備註 |
+| `claims` | PerkClaim[] |  |
+
+```json
+{
+  "id": 7,
+  "externalRef": "jcb-eternity-2027:starbucks@2",
+  "title": "星巴克大杯指定飲品半價",
+  "category": "dining",
+  "categoryLabel": "餐飲",
+  "provider": "network",
+  "cards": [
+    {
+      "id": 2,
+      "name": "LINE Pay JCB 極緻卡",
+      "issuer": "中國信託",
+      "color": "hsl(210, 70%, 55%)",
+      "imageUrl": null,
+      "network": "jcb",
+      "tierLabel": "JCB 極緻卡"
+    }
+  ],
+  "detail": null,
+  "threshold": "無",
+  "quota": "4,000 次/檔",
+  "prep": "先註冊並綁定這張卡",
+  "openRule": {
+    "days": [
+      1,
+      11,
+      21
+    ],
+    "time": "10:30",
+    "from": "2027-01-11",
+    "dates": [
+      "2027-01-04T10:30"
+    ]
+  },
+  "openText": "每月 1、11、21 日 10:30 開放",
+  "nextOpenAt": "2027-02-01T02:30:00.000Z",
+  "limits": [
+    {
+      "count": 1,
+      "per": "month"
+    },
+    {
+      "count": 3,
+      "per": "year"
+    }
+  ],
+  "limitText": "每月 1 次、每年 3 次",
+  "usage": [
+    {
+      "per": "month",
+      "count": 1,
+      "used": 1,
+      "remaining": 0
+    },
+    {
+      "per": "year",
+      "count": 3,
+      "used": 1,
+      "remaining": 2
+    }
+  ],
+  "exhausted": true,
+  "spendRule": null,
+  "spendText": null,
+  "useByRule": "month_end",
+  "startDate": "2027-01-01",
+  "endDate": "2027-12-31",
+  "phase": "active",
+  "remind": true,
+  "remindMinutes": 10,
+  "bookUrl": null,
+  "sourceUrl": "https://www.specialoffers.jcb/zh-tw/services/other/cardoffers27/",
+  "sourceKind": "official",
+  "verifiedAt": "2026-12-31",
+  "keywords": "星巴克",
+  "note": null,
+  "claims": [
+    {
+      "id": 3,
+      "status": "claimed",
+      "openAt": "2027-01-04T02:30:00.000Z",
+      "quantity": 1,
+      "claimedAt": "2027-01-04T02:30:00.000Z",
+      "usedAt": null,
+      "useBy": "2027-01-31",
+      "note": null
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+| 404 | `CLAIM_NOT_FOUND` | 找不到此紀錄 |
+
+**範例**
+
+```bash
+curl -X PUT 'https://你的網域/api/perks/1/claims/1' \
+  -H 'Cookie: session=<登入後的 session cookie>' \
+  -H 'Content-Type: application/json' \
+  -d '{"status":"used"}'
+```
+
+### `DELETE /api/perks/{id}/claims/{cid}` — 刪除紀錄
+
+**認證**：登入 Session
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `id` * | path | integer | 權益 ID |
+| `cid` * | path | integer | 紀錄 ID |
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `id` | integer | 權益 ID |
+| `externalRef` | string \| null | 外部識別碼；重複匯入時用來更新同一筆 |
+| `title` | string | 名稱 |
+| `category` | string | 分類（lounge / transfer / travel / hotel / dining / shopping / parking / insurance / other） |
+| `categoryLabel` | string | 分類名稱 |
+| `provider` | string | network=發卡組織、bank=發卡銀行（network / bank） |
+| `cards` | object[] |  |
+| `detail` | string \| null | 說明 |
+| `threshold` | string \| null | 使用條件 |
+| `quota` | string \| null | 名額 |
+| `prep` | string \| null | 事前準備 |
+| `openRule` | PerkOpenRule | 開放登錄的時間：每月固定日、每週固定一天、指定日期，後者可與前兩者並用 |
+| `openText` | string \| null | 開放時間說明 |
+| `nextOpenAt` | datetime \| null | 下一次還搶得到的開放時間 |
+| `limits` | object[] |  |
+| `limitText` | string \| null | 次數說明 |
+| `usage` | object[] |  |
+| `exhausted` | boolean | 目前週期的次數是否已用完 |
+| `spendRule` | object[] |  |
+| `spendText` | string \| null | 消費門檻說明 |
+| `spend` | object \| null | 依交易紀錄與曆月估算；銀行以帳單週期認定 |
+| `useByRule` | string \| null | month_end=搶到後當月底前要用完（month_end） |
+| `startDate` | date \| null | 開始日 |
+| `endDate` | date \| null | 結束日 |
+| `phase` | string | 狀態（upcoming / active / ended） |
+| `remind` | boolean | 開搶前是否推播 |
+| `remindMinutes` | integer | 提前幾分鐘推播 |
+| `bookUrl` | string \| null | 登錄 / 預約網址 |
+| `sourceUrl` | string \| null | 資料來源 |
+| `sourceKind` | string \| null | official=官網、media=媒體資料未經官網確認（official / media） |
+| `verifiedAt` | date \| null | 內容查核日 |
+| `keywords` | string \| null | 商家關鍵字（換行分隔） |
+| `note` | string \| null | 備註 |
+| `claims` | PerkClaim[] |  |
+
+```json
+{
+  "id": 7,
+  "externalRef": "jcb-eternity-2027:starbucks@2",
+  "title": "星巴克大杯指定飲品半價",
+  "category": "dining",
+  "categoryLabel": "餐飲",
+  "provider": "network",
+  "cards": [
+    {
+      "id": 2,
+      "name": "LINE Pay JCB 極緻卡",
+      "issuer": "中國信託",
+      "color": "hsl(210, 70%, 55%)",
+      "imageUrl": null,
+      "network": "jcb",
+      "tierLabel": "JCB 極緻卡"
+    }
+  ],
+  "detail": null,
+  "threshold": "無",
+  "quota": "4,000 次/檔",
+  "prep": "先註冊並綁定這張卡",
+  "openRule": {
+    "days": [
+      1,
+      11,
+      21
+    ],
+    "time": "10:30",
+    "from": "2027-01-11",
+    "dates": [
+      "2027-01-04T10:30"
+    ]
+  },
+  "openText": "每月 1、11、21 日 10:30 開放",
+  "nextOpenAt": "2027-02-01T02:30:00.000Z",
+  "limits": [
+    {
+      "count": 1,
+      "per": "month"
+    },
+    {
+      "count": 3,
+      "per": "year"
+    }
+  ],
+  "limitText": "每月 1 次、每年 3 次",
+  "usage": [
+    {
+      "per": "month",
+      "count": 1,
+      "used": 1,
+      "remaining": 0
+    },
+    {
+      "per": "year",
+      "count": 3,
+      "used": 1,
+      "remaining": 2
+    }
+  ],
+  "exhausted": true,
+  "spendRule": null,
+  "spendText": null,
+  "useByRule": "month_end",
+  "startDate": "2027-01-01",
+  "endDate": "2027-12-31",
+  "phase": "active",
+  "remind": true,
+  "remindMinutes": 10,
+  "bookUrl": null,
+  "sourceUrl": "https://www.specialoffers.jcb/zh-tw/services/other/cardoffers27/",
+  "sourceKind": "official",
+  "verifiedAt": "2026-12-31",
+  "keywords": "星巴克",
+  "note": null,
+  "claims": [
+    {
+      "id": 3,
+      "status": "claimed",
+      "openAt": "2027-01-04T02:30:00.000Z",
+      "quantity": 1,
+      "claimedAt": "2027-01-04T02:30:00.000Z",
+      "usedAt": null,
+      "useBy": "2027-01-31",
+      "note": null
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+| 404 | `CLAIM_NOT_FOUND` | 找不到此紀錄 |
+
+**範例**
+
+```bash
+curl -X DELETE 'https://你的網域/api/perks/1/claims/1' \
   -H 'Cookie: session=<登入後的 session cookie>'
 ```
 

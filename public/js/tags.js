@@ -6,10 +6,17 @@
 
   const KIND = { credit: '信用卡', debit: '金融卡', bank: '銀行帳戶', other: '其他' };
   const NET = { visa: 'VISA', mastercard: 'Mastercard', jcb: 'JCB', amex: 'AMEX', unionpay: '銀聯', other: '' };
+  const TIERS = JSON.parse($('cardTiers').textContent);
   const params = new URLSearchParams(location.search);
   const state = { cards: [], pms: [], tab: params.get('tab') === 'pm' ? 'pm' : 'card', q: '' };
   const aliasText = (x) => (x.aliases ? x.aliases.split('\n').join('、') : '');
   const usage = (x) => `${x.eventCount} 個活動・${x.transactionCount} 筆交易`;
+
+  /** 「VISA 無限卡」, or just the network when no level is set. */
+  const netText = (network, tier) => {
+    const t = (TIERS[network] || []).find((x) => x.key === tier);
+    return [NET[network], t && t.label].filter(Boolean).join(' ');
+  };
 
   /** Card face colour: same hue as the name's avatar, dark enough for white text. */
   function faceStyle(name) {
@@ -24,15 +31,25 @@
       <div class="credit-card__content">
         <div class="flex items-start justify-between text-[11px] font-medium opacity-90"><div><div class="opacity-70">${esc(KIND[c.kind] || '')}</div><div>${esc(c.issuer || '')}</div></div><div class="credit-card__chip"></div></div>
         <div class="credit-card__number">•••• ${esc(c.lastFour || '••••')}</div>
-        <div class="flex items-end justify-between"><div class="credit-card__name">${esc(c.name || '卡片名稱')}</div><div class="text-[11px] font-bold tracking-wider">${esc(NET[c.network] || '')}</div></div>
+        <div class="flex items-end justify-between"><div class="credit-card__name">${esc(c.name || '卡片名稱')}</div><div class="shrink-0 text-[11px] font-bold tracking-wide">${esc(netText(c.network, c.tier))}</div></div>
       </div>
     </div>`;
+  }
+
+  /** The card's perks, or the next step towards having some. */
+  function perkLine(c) {
+    const row = (href, text, extra = '') => `<a href="${A.url(href)}" class="flex items-center gap-2 border-t border-slate-100 px-3 py-2.5 text-[13px] font-medium text-brand-600 dark:border-slate-800 dark:text-brand-400">${icon('ticket', 'i-sm')}<span class="min-w-0 flex-1 truncate">${text}</span>${extra}${icon('chevron-right', 'i-sm')}</a>`;
+    if (c.tierSuggestion) {
+      return `<button type="button" class="flex w-full items-center gap-2 border-t border-slate-100 px-3 py-2.5 text-left text-[13px] font-medium text-brand-600 dark:border-slate-800 dark:text-brand-400" data-apply-tier="${c.id}">${icon('sparkles', 'i-sm')}<span class="min-w-0 flex-1">看起來是 ${esc(c.tierSuggestion.label)}</span><span class="shrink-0">套用</span></button>`;
+    }
+    if (c.perkCount) return row(`/perks?cardId=${c.id}`, `${c.perkCount} 項權益`);
+    return c.perkOfferCount ? row('/perks?add=1', `有 ${c.perkOfferCount} 項權益可以加入`) : '';
   }
 
   // Actions sit next to the tappable header, never inside it: a <button>
   // nested in a <button> is split apart by the HTML parser.
   function cardTile(c) {
-    const meta = [c.issuer, NET[c.network], c.lastFour ? `•••• ${c.lastFour}` : ''].filter(Boolean).map(esc).join('・');
+    const meta = [netText(c.network, c.tier), c.issuer, c.lastFour ? `•••• ${c.lastFour}` : ''].filter(Boolean).map(esc).join('・');
     const canStorePan = c.kind === 'credit' || c.kind === 'debit';
     const pan = c.hasPan
       ? `<button type="button" class="btn btn-tonal btn-sm" data-copy-pan="${c.id}">${icon('copy', 'i-sm')}複製卡號</button>`
@@ -46,6 +63,7 @@
           ${c.aliases ? `<span class="block truncate text-[12px] faint">別名：${esc(aliasText(c))}</span>` : ''}
         </span>
       </button>
+      ${perkLine(c)}
       <div class="flex items-center gap-2 border-t border-slate-100 py-2 pl-3 pr-2 dark:border-slate-800">
         <span class="min-w-0 flex-1 truncate text-[12px] muted">${usage(c)}</span>
         ${pan}
@@ -112,7 +130,7 @@
   function preview() {
     const saved = cForm.dataset.img && !cForm.removeImage.checked ? A.asset(cForm.dataset.img) : null;
     $('cardPreview').innerHTML = cardVisual({
-      name: cForm.name.value, kind: cForm.kind.value, issuer: cForm.issuer.value, network: cForm.network.value,
+      name: cForm.name.value, kind: cForm.kind.value, issuer: cForm.issuer.value, network: cForm.network.value, tier: cForm.tier.value,
       lastFour: cForm.pan.value.replace(/\D/g, '').slice(-4) || cForm.dataset.last4 || '', imageSrc: pickedImage || saved
     });
   }
@@ -120,7 +138,34 @@
     if (pickedImage) URL.revokeObjectURL(pickedImage);
     pickedImage = file ? URL.createObjectURL(file) : null;
   }
-  ['name', 'kind', 'issuer', 'network', 'pan', 'removeImage'].forEach((n) => cForm[n].addEventListener('input', preview));
+  /** Offers the levels of the chosen network; other networks have none. */
+  function fillTiers(selected = '') {
+    const list = TIERS[cForm.network.value] || [];
+    cForm.tier.innerHTML = '<option value="">未指定</option>' + list.map((t) => `<option value="${t.key}">${esc(t.label)}</option>`).join('');
+    cForm.tier.value = list.some((t) => t.key === selected) ? selected : '';
+    $('tierField').hidden = !list.length;
+  }
+  const guessTier = A.debounce(async () => {
+    const btn = $('tierGuess');
+    btn.hidden = true;
+    if (cForm.tier.value || !cForm.name.value.trim()) return;
+    const q = new URLSearchParams({ name: cForm.name.value, aliases: cForm.aliases.value, network: cForm.network.value });
+    try {
+      const { suggestion: s } = await A.get(`/tags/cards/tier-suggestion?${q}`);
+      if (!s || cForm.tier.value) return;
+      btn.innerHTML = `${icon('sparkles', 'i-sm')}套用 ${esc(s.label)}`;
+      btn.hidden = false;
+      btn.onclick = () => {
+        cForm.network.value = s.network;
+        fillTiers(s.tier);
+        btn.hidden = true;
+        preview();
+      };
+    } catch (_) { /* only a shortcut */ }
+  }, 300);
+  cForm.network.addEventListener('input', () => fillTiers(cForm.tier.value));
+  ['name', 'aliases', 'network', 'tier'].forEach((n) => cForm[n].addEventListener('input', guessTier));
+  ['name', 'kind', 'issuer', 'network', 'tier', 'pan', 'removeImage'].forEach((n) => cForm[n].addEventListener('input', preview));
   cForm.image.addEventListener('change', () => { setPickedImage(cForm.image.files[0]); preview(); });
   function openCard(c, focusPan) {
     cForm.reset();
@@ -138,6 +183,9 @@
     $('removePanWrap').hidden = !hasPan;
     $('removeImgWrap').hidden = !(c && c.imageUrl);
     if (c) ['name', 'kind', 'issuer', 'network', 'aliases', 'note'].forEach((n) => { cForm[n].value = c[n] || (n === 'kind' ? 'credit' : ''); });
+    fillTiers(c ? c.tier || '' : '');
+    $('tierGuess').hidden = true;
+    guessTier();
     preview();
     A.sheet.open('cardSheet');
     if (focusPan) {
@@ -156,17 +204,35 @@
     const btn = cForm.closest('.sheet').querySelector('[type=submit]');
     A.setLoading(btn, true);
     try {
-      await A.jsonFetch(A.api(id ? `/tags/cards/${id}` : '/tags/cards'), { method: id ? 'PUT' : 'POST', body: fd });
+      const before = state.cards.find((x) => x.id === Number(id));
+      const saved = await A.jsonFetch(A.api(id ? `/tags/cards/${id}` : '/tags/cards'), { method: id ? 'PUT' : 'POST', body: fd });
       A.sheet.close('cardSheet');
       A.toast(id ? '已更新卡片' : '已新增卡片');
-      load();
+      await load();
+      if (saved.tier && !(before && before.tier === saved.tier)) offerPerks(saved.id);
     } catch (err) { A.showError($('cError'), err.message); } finally { A.setLoading(btn, false); }
   });
+  /** A newly set level may come with ready-made perks. */
+  async function offerPerks(cardId) {
+    const c = state.cards.find((x) => x.id === cardId);
+    if (!c || !c.perkOfferCount) return;
+    if (await A.confirm(`${c.tierLabel}有 ${c.perkOfferCount} 項權益可以加入，要現在挑選嗎？`, { title: '帶出卡片權益', okText: '去挑選' })) location.href = A.url('/perks?add=1');
+  }
+  async function applyTier(btn, c) {
+    A.setLoading(btn, true);
+    try {
+      await A.send('PUT', `/tags/cards/${c.id}`, { network: c.tierSuggestion.network, tier: c.tierSuggestion.tier });
+      A.toast(`已設為 ${c.tierSuggestion.label}`);
+      await load();
+      offerPerks(c.id);
+    } catch (err) { A.setLoading(btn, false); A.toast(err.message, { type: 'error' }); }
+  }
   $('cDelete').addEventListener('click', async () => {
     const c = state.cards.find((x) => x.id === Number(cForm.id.value));
+    const perks = c && c.perkCount ? '只屬於這張卡的權益也會刪除。' : '';
     const msg = c && c.transactionCount
-      ? `這張卡有 ${c.transactionCount} 筆交易紀錄，刪除卡片會一併刪除這些交易，並從 ${c.eventCount} 個活動中移除。確定刪除？`
-      : '確定刪除這張卡片？';
+      ? `這張卡有 ${c.transactionCount} 筆交易紀錄，刪除卡片會一併刪除這些交易，並從 ${c.eventCount} 個活動中移除。${perks}確定刪除？`
+      : `${perks}確定刪除這張卡片？`;
     if (!(await A.confirm(msg, { title: '刪除卡片', okText: '刪除', danger: true }))) return;
     try {
       await A.send('DELETE', `/tags/cards/${cForm.id.value}`);
@@ -245,6 +311,8 @@
     if (copy) { copyPan(copy.dataset.copyPan); return; }
     const add = e.target.closest('[data-add-pan]');
     if (add) { openCard(find(state.cards, add.dataset.addPan), true); return; }
+    const tier = e.target.closest('[data-apply-tier]');
+    if (tier) { applyTier(tier, find(state.cards, tier.dataset.applyTier)); return; }
     const c = e.target.closest('[data-card]');
     if (c) { openCard(find(state.cards, c.dataset.card)); return; }
     const p = e.target.closest('[data-pm]');

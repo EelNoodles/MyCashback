@@ -18,6 +18,9 @@ const AiApiKey = require('./AiApiKey')(sequelize, DataTypes);
 const CardTransaction = require('./CardTransaction')(sequelize, DataTypes);
 const CardTransactionApiKey = require('./CardTransactionApiKey')(sequelize, DataTypes);
 const RewardReceipt = require('./RewardReceipt')(sequelize, DataTypes);
+const CardPerk = require('./CardPerk')(sequelize, DataTypes);
+const PerkCard = require('./PerkCard')(sequelize, DataTypes);
+const PerkClaim = require('./PerkClaim')(sequelize, DataTypes);
 
 // ---------- Associations ----------
 
@@ -106,6 +109,14 @@ PaymentMethod.belongsToMany(CashbackEvent, {
   as: 'events'
 });
 
+// CardPerk N <-> N Card, CardPerk 1 -> N PerkClaim
+User.hasMany(CardPerk, { foreignKey: 'userId', onDelete: 'CASCADE' });
+CardPerk.belongsTo(User, { foreignKey: 'userId' });
+CardPerk.belongsToMany(Card, { through: PerkCard, foreignKey: 'perkId', otherKey: 'cardId', as: 'cards', onDelete: 'CASCADE' });
+Card.belongsToMany(CardPerk, { through: PerkCard, foreignKey: 'cardId', otherKey: 'perkId', as: 'perks', onDelete: 'CASCADE' });
+CardPerk.hasMany(PerkClaim, { foreignKey: 'perkId', as: 'claims', onDelete: 'CASCADE' });
+PerkClaim.belongsTo(CardPerk, { foreignKey: 'perkId', as: 'perk' });
+
 module.exports = {
   sequelize,
   Sequelize,
@@ -123,5 +134,8 @@ module.exports = {
   AiApiKey,
   CardTransaction,
   CardTransactionApiKey,
-  RewardReceipt
+  RewardReceipt,
+  CardPerk,
+  PerkCard,
+  PerkClaim
 };

@@ -54,6 +54,19 @@
       action: `<button class="btn btn-tonal btn-xs" data-exp="${a.expiryId}" data-point="${a.pointId}">已使用</button>`,
       href: A.url('/points')
     }),
+    perk_opening: (a) => ({
+      tone: 'brand', icon: 'ticket',
+      title: `${a.daysLeft === 0 ? '今天' : '明天'} ${F.time(a.openAt)}${a.slots.length > 1 ? ' 起' : ''}開搶${a.count > 1 ? ` ${a.count} 項權益` : `：${a.title}`}`,
+      sub: a.count > 1 ? a.slots.flatMap((s) => s.titles).join('、') : '開放前先登入、綁好卡',
+      href: A.url('/perks')
+    }),
+    perk_unused: (a) => ({
+      tone: a.daysLeft <= 3 ? 'rose' : 'amber', icon: 'ticket',
+      title: `${a.title}・${a.daysLeft === 0 ? '今天' : `${a.daysLeft} 天內`}要用完`,
+      sub: `搶到的優惠 ${F.date(a.useBy)} 到期`,
+      action: `<button class="btn btn-tonal btn-xs" data-claim="${a.claimId}" data-perk="${a.perkId}">已使用</button>`,
+      href: A.url(`/perks?open=${a.perkId}`)
+    }),
     event_starting: (a) => ({
       tone: 'brand', icon: 'calendar',
       title: `${a.title}・${a.daysUntilStart === 0 ? '今天' : `${a.daysUntilStart} 天後`}開始`,
@@ -136,6 +149,27 @@
     </a>`;
   }
 
+  /** Next opening, or the way in for someone whose cards have perks to add. */
+  function renderPerks(k) {
+    const n = k.nextOpening;
+    let title = '';
+    let sub = '';
+    if (n) {
+      title = `下次開搶 ${F.date(n.openAt, { weekday: true })} ${F.time(n.openAt)}`;
+      sub = `${n.count} 項：${n.titles.join('、')}`;
+    } else if (k.count) {
+      title = `${k.count} 項權益`;
+      sub = '目前沒有要搶的項目';
+    } else if (k.tierSuggestionCount || k.offerCount) {
+      title = k.offerCount ? `你的卡有 ${k.offerCount} 項權益可以加入` : `認出 ${k.tierSuggestionCount} 張卡的等級`;
+      sub = '加入後會提醒你開搶時間、剩餘次數和使用期限';
+    }
+    $('perkSection').hidden = !title;
+    $('perkCard').innerHTML = `<span class="grid h-10 w-10 shrink-0 place-items-center rounded-xl ${TONE.brand}">${icon('ticket')}</span>
+      <span class="min-w-0 flex-1"><span class="block text-[15px] font-semibold leading-snug">${esc(title)}</span><span class="block truncate text-[13px] muted">${esc(sub)}</span></span>
+      ${k.pending ? `<span class="badge badge-green shrink-0">${k.pending} 項待使用</span>` : `<span class="faint">${icon('chevron-right', 'i-sm')}</span>`}`;
+  }
+
   function renderPoints(items) {
     $('pointsList').innerHTML = items.length
       ? items.map(pointRow).join('')
@@ -156,6 +190,7 @@
       $('heroEvents').textContent = `${s.events.ongoing} 個`;
       $('ptValue').textContent = s.points.valuedCount ? F.money(s.points.totalValue, { decimals: 0 }) : `${s.points.count} 種`;
       renderPoints(s.points.items || []);
+      renderPerks(s.perks);
       $('ptEarned').textContent = '+' + F.num(s.points.monthEarned);
       $('ptSpent').textContent = '−' + F.num(s.points.monthSpent);
       $('lastMonthSpend').textContent = F.money(s.month.lastMonthSpend, { decimals: 0 });
@@ -180,12 +215,14 @@
   $('attentionList').addEventListener('click', async (e) => {
     const reg = e.target.closest('[data-reg]');
     const exp = e.target.closest('[data-exp]');
-    if (!reg && !exp) return;
+    const claim = e.target.closest('[data-claim]');
+    if (!reg && !exp && !claim) return;
     e.preventDefault();
-    const btn = reg || exp;
+    const btn = reg || exp || claim;
     A.setLoading(btn, true);
     try {
       if (reg) await A.send('PUT', `/cashback/${reg.dataset.reg}/registration`, { registered: true });
+      else if (claim) await A.send('PUT', `/perks/${claim.dataset.perk}/claims/${claim.dataset.claim}`, { status: 'used' });
       else await A.send('PUT', `/points/${exp.dataset.point}/expiries/${exp.dataset.exp}`, { status: 'dismissed' });
       A.toast(reg ? '已標記為已登錄' : '已標記為已使用');
       load();

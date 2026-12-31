@@ -4,6 +4,7 @@ const { Op, fn, col } = require('sequelize');
 const { CardTransaction, Point, RewardReceipt } = require('../models');
 const svc = require('../services/cashbackCycleService');
 const E = require('../services/rewardEngine');
+const P = require('../services/perkService');
 const V = require('../utils/validate');
 const cashback = require('./cashbackController');
 const points = require('./pointController');
@@ -60,7 +61,7 @@ async function buildSummary(userId, now = new Date()) {
   const yearStart = new Date(now.getFullYear(), 0, 1);
   const today = E.startOfDay(now);
 
-  const [events, monthSpend, lastMonthSpend, receivedMonth, receivedYear, [pointRows, expiries], flows] = await Promise.all([
+  const [events, monthSpend, lastMonthSpend, receivedMonth, receivedYear, [pointRows, expiries], flows, perks, offers] = await Promise.all([
     cashback.findEvents(userId, { status: 'active' }).then((evs) => svc.withUsage(evs, { now })),
     spendBetween(userId, monthStart, nextMonth),
     spendBetween(userId, lastMonthStart, monthStart),
@@ -69,7 +70,9 @@ async function buildSummary(userId, now = new Date()) {
     Point.findAll({ where: { userId } }).then(async (rows) => (
       [rows, points.expiringSoon(await points.upcomingExpiries(userId, rows, now))]
     )),
-    points.monthFlows(userId, now)
+    points.monthFlows(userId, now),
+    P.loadPerks(userId, { now }).then((list) => list.filter((p) => p.phase !== 'ended')),
+    P.offersFor(userId)
   ]);
 
   const ongoing = events.filter((e) => e.timing.phase === 'active');
@@ -114,6 +117,21 @@ async function buildSummary(userId, now = new Date()) {
       type: 'point_expiring', severity, pointId: x.pointId, expiryId: x.expiryId, estimated: x.estimated, extendBy: x.extendBy || null,
       title: point ? point.name : '點數', amount: x.amount, remaining: x.remaining, expiryDate: x.expiryDate, lastExpiryDate: x.lastExpiryDate || x.expiryDate, daysLeft
     });
+  }
+  // Today's and tomorrow's openings, one row per day however many times it has.
+  const openings = P.openingGroups(perks, now, E.addDays(today, 45));
+  for (let daysLeft = 0; daysLeft < 2; daysLeft++) {
+    const slots = openings.filter((g) => E.daysBetween(today, E.startOfDay(new Date(g.openAt))) === daysLeft)
+      .map((g) => ({ openAt: g.openAt, titles: g.perks.filter((p) => p.remind).map((p) => p.title) })).filter((s) => s.titles.length);
+    if (!slots.length) continue;
+    attention.push({
+      type: 'perk_opening', severity: 'high', title: slots[0].titles[0], daysLeft, openAt: slots[0].openAt,
+      count: slots.reduce((n, s) => n + s.titles.length, 0), slots
+    });
+  }
+  const pendingPerks = P.pendingClaims(perks, now);
+  for (const c of pendingPerks.filter((x) => x.daysLeft !== null && x.daysLeft <= 7)) {
+    attention.push({ type: 'perk_unused', severity: c.daysLeft <= 3 ? 'high' : 'medium', perkId: c.perkId, claimId: c.id, title: c.perk.title, useBy: c.useBy, daysLeft: c.daysLeft });
   }
   const sevRank = { high: 0, medium: 1, low: 2 };
   attention.sort((a, b) => (sevRank[a.severity] - sevRank[b.severity]) || ((a.daysLeft ?? 99) - (b.daysLeft ?? 99)));
@@ -171,6 +189,14 @@ async function buildSummary(userId, now = new Date()) {
       monthEarned: flows.earned,
       monthSpent: flows.spent,
       items: pointItems
+    },
+    perks: {
+      count: perks.length,
+      pending: pendingPerks.length,
+      nextOpening: openings.length ? { openAt: openings[0].openAt, count: openings[0].perks.length, titles: openings[0].perks.map((p) => p.title) } : null,
+      // What could be set up from the cards the user already has.
+      offerCount: offers.packs.reduce((n, p) => n + p.items.filter((i) => !i.added).length, 0),
+      tierSuggestionCount: offers.tierSuggestions.length
     },
     attention: attention.slice(0, 30),
     ongoingEvents: ongoing

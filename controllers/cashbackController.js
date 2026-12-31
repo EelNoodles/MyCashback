@@ -10,6 +10,7 @@ const {
 } = require('../models');
 const svc = require('../services/cashbackCycleService');
 const E = require('../services/rewardEngine');
+const { perksForMerchant } = require('../services/perkService');
 const V = require('../utils/validate');
 
 const CARD_ATTRS = ['id', 'name', 'kind', 'issuer', 'lastFour', 'network', 'imageUrl', 'color'];
@@ -472,7 +473,7 @@ async function recommendFor(userId, query) {
   if (V.has(query, 'paymentMethodId') && query.paymentMethodId !== '') {
     paymentMethodId = query.paymentMethodId === 'none' ? null : V.idParam(query.paymentMethodId);
   }
-  return E.recommend({
+  const result = E.recommend({
     events,
     txns,
     amount,
@@ -482,6 +483,7 @@ async function recommendFor(userId, query) {
     paymentMethodId,
     limit: Math.min(50, Math.max(1, parseInt(query.limit, 10) || 10))
   });
+  return { ...result, perks: await perksForMerchant(userId, merchant, at) };
 }
 
 // GET /api/cashback/recommend?amount=&merchant=&cardId=&paymentMethodId=&at=&limit=
