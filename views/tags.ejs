@@ -5,7 +5,7 @@
   <%- include('partials/nav', { active }) %>
   <header class="appbar">
     <div class="appbar-inner max-w-5xl">
-      <a href="<%= url('/settings') %>" class="icon-btn -ml-2 md:hidden" aria-label="返回設定"><svg class="i"><use href="#i-chevron-left"/></svg></a>
+      <a href="<%= url('/') %>" id="backBtn" class="icon-btn -ml-2 md:hidden" aria-label="返回"><svg class="i"><use href="#i-chevron-left"/></svg></a>
       <h1 class="appbar-title">卡片與支付方式</h1>
       <button type="button" class="btn btn-primary btn-sm" id="addBtn"><svg class="i i-sm"><use href="#i-plus"/></svg><span id="addLabel">新增卡片</span></button>
     </div>

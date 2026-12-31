@@ -80,7 +80,7 @@ async function seed(call, user = 'demo') {
   const pts = await post('/api/points', { name: '全聯福利點', issuer: '全聯', currentBalance: 1230, valuePerPoint: 1 });
   await post(`/api/points/${pts.id}/histories`, { changeType: 'earn', amount: 120, occurredAt: at(2), note: '購物累積' });
   await post(`/api/points/${pts.id}/expiries`, { amount: 215, expiryDate: day(5) });
-  const lp = await post('/api/points', { name: 'LINE Points', issuer: 'LINE', currentBalance: 860, valuePerPoint: 1 });
+  const lp = await post('/api/points', { name: 'LINE Points', issuer: 'LINE', currentBalance: 860, valuePerPoint: 1, expiryRule: { type: 'rolling', value: 180, unit: 'day', basis: 'earn' } });
   await post(`/api/points/${lp.id}/histories`, { changeType: 'spend', amount: 200, occurredAt: at(1), note: '折抵' });
   await post('/api/points', { name: '亞洲萬里通', issuer: '國泰航空', currentBalance: 12500, valuePerPoint: 0.3 });
 

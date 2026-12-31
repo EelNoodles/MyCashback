@@ -241,15 +241,27 @@ const schemas = {
     currentBalance: num('目前餘額（由歷史紀錄重算）'),
     valuePerPoint: nullable(num('每點約值多少新台幣')),
     value: nullable(num('換算新台幣價值 = 餘額 × valuePerPoint')),
+    expiryRule: nullable(ref('PointExpiryRule')),
+    expiryRuleText: nullable(str('效期規則的中文說明')),
     note: nullable(str('備註')),
     monthEarned: num('本月獲得（列表時提供）'),
     monthSpent: num('本月使用（列表時提供）'),
     monthNet: num('本月淨增減 = 獲得 − 使用 ± 校正；建立點數時的初始餘額不算（列表時提供）'),
     nextExpiry: nullable(obj({
-      id: int('提醒 ID'), amount: num('到期數量（原始）'), usedAmount: num('已使用'), remaining: num('剩餘未使用'),
+      id: nullable(int('提醒 ID；估算的為 null')), estimated: bool('true=依效期規則估算'),
+      amount: num('到期數量（原始）'), usedAmount: num('已使用'), remaining: num('剩餘未使用'),
       expiryDate: date('到期日'), daysLeft: int('剩幾天')
-    }, null, '最近一筆啟用中的到期提醒（列表時提供）'))
+    }, null, '最近一筆到期：啟用中的提醒或依規則估算（列表時提供）'))
   }),
+
+  PointExpiryRule: obj({
+    type: str('after=獲得後一段時間；monthly=獲得後第 N 個月的固定日；yearly=獲得後第 N 年的固定月日；rolling=最後一次異動後起算，全部一起到期', { enum: ['after', 'monthly', 'yearly', 'rolling'] }),
+    value: int('期間長度（after / rolling）'), unit: str('期間單位（after / rolling）', { enum: ['day', 'month', 'year'] }),
+    monthEnd: bool('true=延到該月月底（after）'),
+    months: int('獲得後第幾個月，0=當月（monthly）'), years: int('獲得後第幾年，0=當年、1=隔年（yearly）'),
+    month: int('月（yearly）'), day: int('日（monthly / yearly）；31 遇小月為月底'),
+    basis: str('哪些異動會重新起算（rolling）', { enum: ['earn', 'any'] })
+  }, ['type'], '效期規則，依 type 使用不同欄位'),
 
   PointHistory: obj({
     id: int('紀錄 ID'),
@@ -335,7 +347,7 @@ const schemas = {
         id: int('點數 ID'), name: str('名稱'), issuer: nullable(str('發行單位')), imageUrl: nullable(str('圖片')), color: nullable(str('代表色')),
         currentBalance: num('目前餘額'), valuePerPoint: nullable(num('每點價值')), value: nullable(num('換算新台幣')),
         monthEarned: num('本月獲得'), monthSpent: num('本月使用'),
-        nextExpiry: nullable(obj({ amount: num('到期數量（原始）'), remaining: num('剩餘未使用'), expiryDate: date('到期日'), daysLeft: int('剩幾天') }, null, '30 天內最近一筆到期'))
+        nextExpiry: nullable(obj({ estimated: bool('true=依效期規則估算'), amount: num('到期數量（原始）'), remaining: num('剩餘未使用'), expiryDate: date('到期日'), daysLeft: int('剩幾天') }, null, '30 天內最近一筆到期'))
       }, null, '各點數目前的量，依價值由高到低'))
     }),
     attention: arr(obj({
@@ -343,7 +355,9 @@ const schemas = {
       severity: str('嚴重度', { enum: ['high', 'medium', 'low'] }),
       eventId: int('相關活動'), pointId: int('相關點數'), title: str('標題'), daysLeft: int('剩餘天數'),
       remainingReward: nullable(num('還可拿的回饋')), remainingCapAmount: nullable(num('再刷多少滿額')),
-      remainingToThreshold: num('距累積門檻還差'), amount: num('到期點數（原始）'), remaining: num('到期點數中尚未使用的'), expiryDate: date('到期日')
+      remainingToThreshold: num('距累積門檻還差'), amount: num('到期點數（原始）'), remaining: num('到期點數中尚未使用的'), expiryDate: date('到期日'),
+      estimated: bool('point_expiring：true=依效期規則估算（沒有 expiryId；daysLeft 為負=可能已過期）'), lastExpiryDate: date('point_expiring：合併多批估算時最後一批的到期日'),
+      extendBy: nullable(str('point_expiring：再有哪種異動就會整批延長', { enum: ['earn', 'any'] }))
     }, null, '依嚴重度與剩餘天數排序，欄位依 type 而定')),
     ongoingEvents: arr(obj({}, null, '進行中活動精簡資料（id、title、cards、paymentMethods、timing、usage 摘要），依剩餘可拿回饋排序'))
   }),
@@ -406,7 +420,7 @@ EX.reward = {
 EX.ingestedTxn = { ...EX.txn, reward: EX.reward };
 EX.card = { id: 1, name: '玉山 Pi 卡', kind: 'credit', issuer: '玉山銀行', lastFour: '1234', hasPan: true, network: 'jcb', imageUrl: null, color: 'hsl(210,70%,55%)', aliases: 'Pi卡\n玉山Pi拍錢包信用卡', note: null, transactionCount: 42, eventCount: 3 };
 EX.pm = { id: 3, name: 'LINE Pay', imageUrl: null, color: 'hsl(140,70%,55%)', aliases: 'LINEPAY', note: null, transactionCount: 18, eventCount: 2 };
-EX.point = { id: 4, name: '全聯福利點', issuer: '全聯', imageUrl: null, color: 'hsl(20,70%,55%)', currentBalance: 1350, valuePerPoint: 1, value: 1350, note: null, monthEarned: 120, monthSpent: 0, monthNet: 120, nextExpiry: { id: 9, amount: 215, usedAmount: 80, remaining: 135, expiryDate: '2026-12-31', daysLeft: 46 } };
+EX.point = { id: 4, name: '全聯福利點', issuer: '全聯', imageUrl: null, color: 'hsl(20,70%,55%)', currentBalance: 1350, valuePerPoint: 1, value: 1350, expiryRule: { type: 'yearly', years: 1, month: 12, day: 31 }, expiryRuleText: '獲得的隔年 12/31 到期', note: null, monthEarned: 120, monthSpent: 0, monthNet: 120, nextExpiry: { id: 9, estimated: false, amount: 215, usedAmount: 80, remaining: 135, expiryDate: '2026-12-31', daysLeft: 46 } };
 EX.history = { id: 77, pointId: 4, changeType: 'earn', delta: 120, targetBalance: null, balanceAfter: 1350, occurredAt: '2026-11-15T05:00:00.000Z', note: '購物累積' };
 EX.expiryUsage = { id: 31, expiryId: 9, pointId: 4, userId: 1, amount: 80, usedAt: '2026-11-15T05:00:00.000Z', historyId: 78, note: '全聯折抵' };
 EX.expiry = { id: 9, pointId: 4, userId: 1, amount: 215, usedAmount: 80, remaining: 135, expiryDate: '2026-12-31', status: 'active', daysLeft: 46, note: null, usages: [EX.expiryUsage] };
@@ -556,7 +570,7 @@ const pmFormBody = obj({
 });
 const pointFormBody = obj({
   name: str('名稱（必填）'), issuer: str('發行單位'), currentBalance: num('建立時的初始餘額（僅新增時）'),
-  valuePerPoint: num('每點約值多少新台幣'), note: str('備註'), image: str('圖片（multipart）', { format: 'binary' }), removeImage: bool('true=移除圖片')
+  valuePerPoint: num('每點約值多少新台幣'), expiryRule: str('效期規則 PointExpiryRule（multipart 時傳 JSON 字串；空字串=不估算）', { example: '{"type":"after","value":180,"unit":"day"}' }), note: str('備註'), image: str('圖片（multipart）', { format: 'binary' }), removeImage: bool('true=移除圖片')
 });
 const historyBody = obj({
   changeType: str('set / earn / spend', { enum: ['set', 'earn', 'spend'] }), amount: num('數量（set 時為當下餘額）'),
@@ -711,9 +725,9 @@ function buildPaths() {
     example: { items: [EX.txn], total: 1, page: 1, pageSize: 50 }
   }));
   add('/api/external/points', 'get', op({
-    tag: '外部串接：查詢', auth: 'apiKey', summary: '點數餘額與到期', description: '各點數餘額、換算價值與尚未到期的到期提醒。',
-    response: obj({ generatedAt: dateTime('產生時間'), points: arr(obj({ id: int('ID'), name: str('名稱'), issuer: nullable(str('發行')), currentBalance: num('餘額'), valuePerPoint: nullable(num('每點價值')), value: nullable(num('價值')), imageUrl: nullable(str('絕對網址')), expiries: arr(obj({ amount: num('數量（原始）'), usedAmount: num('已使用'), remaining: num('剩餘未使用'), expiryDate: date('到期日'), note: nullable(str('備註')) })) })) }),
-    example: { generatedAt: '2026-11-15T05:00:00.000Z', points: [{ id: 4, name: '全聯福利點', issuer: '全聯', currentBalance: 1350, valuePerPoint: 1, value: 1350, imageUrl: null, expiries: [{ amount: 215, usedAmount: 80, remaining: 135, expiryDate: '2026-12-31', note: null }] }] }
+    tag: '外部串接：查詢', auth: 'apiKey', summary: '點數餘額與到期', description: '各點數餘額、換算價值、尚未到期的到期提醒，以及依效期規則估算的到期批次。',
+    response: obj({ generatedAt: dateTime('產生時間'), points: arr(obj({ id: int('ID'), name: str('名稱'), issuer: nullable(str('發行')), currentBalance: num('餘額'), valuePerPoint: nullable(num('每點價值')), value: nullable(num('價值')), imageUrl: nullable(str('絕對網址')), expiryRuleText: nullable(str('效期規則說明')), estimatedExpiries: arr(obj({ amount: num('數量'), expiryDate: date('估算到期日') })), expiries: arr(obj({ amount: num('數量（原始）'), usedAmount: num('已使用'), remaining: num('剩餘未使用'), expiryDate: date('到期日'), note: nullable(str('備註')) })) })) }),
+    example: { generatedAt: '2026-11-15T05:00:00.000Z', points: [{ id: 4, name: '全聯福利點', issuer: '全聯', currentBalance: 1350, valuePerPoint: 1, value: 1350, imageUrl: null, expiryRuleText: '獲得的隔年 12/31 到期', estimatedExpiries: [{ amount: 1215, expiryDate: '2027-12-31' }], expiries: [{ amount: 215, usedAmount: 80, remaining: 135, expiryDate: '2026-12-31', note: null }] }] }
   }));
 
   // ── Dashboard ──
@@ -863,23 +877,41 @@ function buildPaths() {
     response: ref('Point'), example: EX.point, errors: [[400, 'NAME_REQUIRED', '沒有名稱'], [413, 'LIMIT_FILE_SIZE', '圖片超過 4MB']]
   }));
   add('/api/points/summary', 'get', op({
-    tag: '點數', summary: '點數總覽統計', description: '全部點數合計、本月增減（獲得 / 使用 / 校正）與 30 天內需盡快使用的到期點數（已扣除分次使用的部分）。',
+    tag: '點數', summary: '點數總覽統計', description: '全部點數合計、本月增減（獲得 / 使用 / 校正）與 30 天內需盡快使用的到期點數（已扣除分次使用的部分）。有設定效期規則的點數會加上估算的到期批次，同一種點數依「已過 / 7 天內 / 30 天內」合併。',
     response: obj({
       pointCount: int('點數種類'), totalBalance: num('全部點數餘額合計'), totalValue: nullable(num('可換算的總價值（新台幣）；都沒設定換算時為 null')),
       month: obj({ key: str('YYYY-MM'), earned: num('本月獲得'), spent: num('本月使用'), adjusted: num('本月校正調整（可正可負；初始餘額不算）'), net: num('本月淨增減') }),
       expiring: obj({
         within7: num('7 天內到期且未使用的點數'), within30: num('30 天內到期且未使用的點數'), overdue: num('已過期但提醒仍啟用的點數'),
         items: arr(obj({
-          expiryId: int('提醒 ID'), pointId: int('點數 ID'), pointName: str('點數名稱'), imageUrl: nullable(str('圖片')),
-          amount: num('到期數量（原始）'), usedAmount: num('已使用'), remaining: num('剩餘'), expiryDate: date('到期日'), daysLeft: int('剩幾天（負數=已過期）')
+          expiryId: nullable(int('提醒 ID；估算的為 null')), estimated: bool('true=依效期規則估算'), pointId: int('點數 ID'), pointName: str('點數名稱'), imageUrl: nullable(str('圖片')),
+          amount: num('到期數量（原始）'), usedAmount: num('已使用'), remaining: num('剩餘'), expiryDate: date('到期日'), daysLeft: int('剩幾天（負數=已過期）'),
+          lastExpiryDate: date('合併多批估算時最後一批的到期日'), extendBy: nullable(str('再有哪種異動就會整批延長', { enum: ['earn', 'any'] }))
         }, null, '依到期日排序'))
       })
     }),
     example: {
       pointCount: 3, totalBalance: 5230, totalValue: 2150,
       month: { key: '2026-11', earned: 160, spent: 80, adjusted: -12, net: 68 },
-      expiring: { within7: 135, within30: 335, overdue: 0, items: [{ expiryId: 9, pointId: 4, pointName: '全聯福利點', imageUrl: null, amount: 215, usedAmount: 80, remaining: 135, expiryDate: '2026-11-20', daysLeft: 5 }] }
+      expiring: { within7: 135, within30: 335, overdue: 0, items: [{ expiryId: 9, estimated: false, pointId: 4, pointName: '全聯福利點', imageUrl: null, amount: 215, usedAmount: 80, remaining: 135, expiryDate: '2026-11-20', lastExpiryDate: '2026-11-20', daysLeft: 5, extendBy: null }] }
     }
+  }));
+  add('/api/points/trend', 'get', op({
+    tag: '點數', summary: '點數水位趨勢', description: '每日結束時的餘額。約 3 個月內為每日、2 年內為每週、更長為每 30 天一點；從第一筆紀錄開始。全部合計時，點數在第一筆紀錄之前以其初始餘額計（加入點數不算增加）。',
+    query: [q('range', '期間', { type: 'string', enum: ['30d', '90d', '1y', 'all'], default: '90d' }), q('pointId', '只看某一種點數；不填=全部合計', { type: 'integer' })],
+    response: obj({
+      range: str('期間'), stepDays: int('每點間隔天數'), from: nullable(date('起日')), to: nullable(date('迄日')), change: num('期間增減'),
+      items: arr(obj({ date: date('日期'), balance: num('當天結束時的餘額'), value: nullable(num('以目前每點約值換算的新台幣；都沒設定時為 null')) }))
+    }),
+    example: { range: '30d', stepDays: 1, from: '2026-11-14', to: '2026-11-15', change: 120, items: [{ date: '2026-11-14', balance: 1230, value: 1230 }, { date: '2026-11-15', balance: 1350, value: 1350 }] },
+    errors: [[400, 'INVALID_RANGE', 'range 錯誤'], ptNotFound]
+  }));
+  add('/api/points/expiry-preview', 'get', op({
+    tag: '點數', summary: '試算效期規則', description: '檢查規則並回傳中文說明，以及今天獲得的點數會在哪天到期。',
+    query: [q('rule', 'PointExpiryRule 的 JSON 字串', { type: 'string' })],
+    response: obj({ rule: nullable(ref('PointExpiryRule')), text: nullable(str('中文說明')), ifEarnedToday: nullable(date('今天獲得的點數的到期日')) }),
+    example: { rule: { type: 'after', value: 180, unit: 'day', monthEnd: false }, text: '獲得後 180 天到期', ifEarnedToday: '2027-05-14' },
+    errors: [[400, 'INVALID_EXPIRY_RULE', '規則錯誤']]
   }));
   add('/api/points/{id}', 'get', op({ tag: '點數', summary: '取得單一點數', params: [ptIdParam], response: ref('Point'), example: EX.point, errors: [ptNotFound] }));
   add('/api/points/{id}', 'put', op({
@@ -909,9 +941,23 @@ function buildPaths() {
     example: { ok: true, currentBalance: 1230 }, errors: [ptNotFound, [404, 'HISTORY_NOT_FOUND', '找不到此紀錄']]
   }));
   const expiryBody = obj({ amount: num('到期數量'), expiryDate: date('到期日'), status: str('active / dismissed（僅修改時）', { enum: ['active', 'dismissed'] }), note: nullable(str('備註')) });
+  add('/api/points/{id}/expiry-estimates', 'get', op({
+    tag: '點數', summary: '依效期規則估算到期批次', description: '由時間軸推算：使用時先扣最快到期的；已設定到期提醒的數量不重複計算。沒有設定規則時 items 為空。',
+    params: [ptIdParam],
+    response: obj({
+      rule: nullable(ref('PointExpiryRule')), text: nullable(str('規則說明')),
+      items: arr(obj({
+        expiryDate: date('估算到期日'), amount: num('數量'), daysLeft: int('剩幾天（負數=可能已過期）'),
+        earnedFrom: date('最早獲得日'), earnedTo: date('最晚獲得日'), approximate: bool('true=含校正餘額，實際獲得日不明'),
+        extendBy: nullable(str('再有哪種異動就會整批延長', { enum: ['earn', 'any'] }))
+      }))
+    }),
+    example: { rule: { type: 'yearly', years: 1, month: 12, day: 31 }, text: '獲得的隔年 12/31 到期', items: [{ expiryDate: '2027-12-31', amount: 1215, daysLeft: 411, earnedFrom: '2026-02-01', earnedTo: '2026-11-15', approximate: true, extendBy: null }] },
+    errors: [ptNotFound]
+  }));
   add('/api/points/{id}/expiries', 'get', op({ tag: '點數', summary: '列出到期提醒', description: '含已使用 / 剩餘數量與每次使用的歷程（usages）。', params: [ptIdParam], response: arr(ref('PointExpiry')), example: [EX.expiry], errors: [ptNotFound] }));
   add('/api/points/{id}/expiries', 'post', op({
-    tag: '點數', status: 201, summary: '新增到期提醒', description: '每天 21:00 推播會提醒 7 天內到期的點數。', params: [ptIdParam],
+    tag: '點數', status: 201, summary: '新增到期提醒', description: '每天 21:00 推播會提醒 7 天內到期的點數（依規則估算的另在 30 天前提醒一次）。', params: [ptIdParam],
     body: expiryBody, bodyExample: { amount: 215, expiryDate: '2026-12-31' }, response: ref('PointExpiry'), example: EX.expiry,
     errors: [ptNotFound, [400, 'AMOUNT_AND_DATE_REQUIRED', '缺少數量或日期']]
   }));

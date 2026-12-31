@@ -1,7 +1,7 @@
 'use strict';
 
 const { Op, fn, col } = require('sequelize');
-const { CardTransaction, Point, PointExpiry, RewardReceipt } = require('../models');
+const { CardTransaction, Point, RewardReceipt } = require('../models');
 const svc = require('../services/cashbackCycleService');
 const E = require('../services/rewardEngine');
 const V = require('../utils/validate');
@@ -60,18 +60,15 @@ async function buildSummary(userId, now = new Date()) {
   const yearStart = new Date(now.getFullYear(), 0, 1);
   const today = E.startOfDay(now);
 
-  const [events, monthSpend, lastMonthSpend, receivedMonth, receivedYear, pointRows, expiries, flows] = await Promise.all([
+  const [events, monthSpend, lastMonthSpend, receivedMonth, receivedYear, [pointRows, expiries], flows] = await Promise.all([
     cashback.findEvents(userId, { status: 'active' }).then((evs) => svc.withUsage(evs, { now })),
     spendBetween(userId, monthStart, nextMonth),
     spendBetween(userId, lastMonthStart, monthStart),
     receivedBetween(userId, monthStart, nextMonth),
     receivedBetween(userId, yearStart, new Date(now.getFullYear() + 1, 0, 1)),
-    Point.findAll({ where: { userId } }),
-    PointExpiry.findAll({
-      where: { userId, status: 'active', expiryDate: { [Op.lte]: E.formatDateOnly(E.addDays(today, 30)) } },
-      include: [{ model: Point, as: 'point', attributes: ['id', 'name'] }],
-      order: [['expiryDate', 'ASC']]
-    }),
+    Point.findAll({ where: { userId } }).then(async (rows) => (
+      [rows, points.expiringSoon(await points.upcomingExpiries(userId, rows, now))]
+    )),
     points.monthFlows(userId, now)
   ]);
 
@@ -109,12 +106,13 @@ async function buildSummary(userId, now = new Date()) {
     }
   }
   for (const x of expiries) {
-    const remaining = points.expiryRemaining(x);
-    if (remaining <= 0) continue;
-    const daysLeft = E.daysBetween(today, E.parseDateOnly(x.expiryDate));
+    const { daysLeft } = x;
+    const point = pointRows.find((p) => p.id === x.pointId);
+    // An estimate that has passed only means "check your balance".
+    const severity = x.estimated && daysLeft < 0 ? 'medium' : (daysLeft <= 7 ? 'high' : 'low');
     attention.push({
-      type: 'point_expiring', severity: daysLeft <= 7 ? 'high' : 'low', pointId: x.pointId, expiryId: x.id,
-      title: x.point ? x.point.name : '點數', amount: Number(x.amount), remaining, expiryDate: x.expiryDate, daysLeft
+      type: 'point_expiring', severity, pointId: x.pointId, expiryId: x.expiryId, estimated: x.estimated, extendBy: x.extendBy || null,
+      title: point ? point.name : '點數', amount: x.amount, remaining: x.remaining, expiryDate: x.expiryDate, lastExpiryDate: x.lastExpiryDate || x.expiryDate, daysLeft
     });
   }
   const sevRank = { high: 0, medium: 1, low: 2 };
@@ -138,7 +136,7 @@ async function buildSummary(userId, now = new Date()) {
         value: vpp != null ? round2(balance * vpp) : null,
         monthEarned: round2(f.earned),
         monthSpent: round2(f.spent),
-        nextExpiry: next ? { amount: Number(next.amount), remaining: points.expiryRemaining(next), expiryDate: next.expiryDate, daysLeft: E.daysBetween(today, E.parseDateOnly(next.expiryDate)) } : null
+        nextExpiry: next ? { estimated: next.estimated, amount: next.amount, remaining: next.remaining, expiryDate: next.expiryDate, daysLeft: next.daysLeft } : null
       };
     })
     .sort((a, b) => ((b.value ?? -1) - (a.value ?? -1)) || (b.currentBalance - a.currentBalance));

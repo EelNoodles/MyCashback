@@ -35,6 +35,17 @@ module.exports = (sequelize, DataTypes) => {
       allowNull: true,
       comment: '每 1 點約等於多少新台幣；用來換算點數總價值，null 代表不換算'
     },
+    expiryRule: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      comment: '效期計算規則（JSON，見 services/pointExpiry.js）；null 代表不估算',
+      get() {
+        const v = this.getDataValue('expiryRule');
+        if (!v) return null;
+        try { return JSON.parse(v); } catch (_) { return null; }
+      },
+      set(v) { this.setDataValue('expiryRule', v ? JSON.stringify(v) : null); }
+    },
     note: { type: DataTypes.TEXT, allowNull: true }
   }, {
     tableName: 'points',

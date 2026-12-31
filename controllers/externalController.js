@@ -5,8 +5,7 @@
  * bookkeeping apps), authenticated with the same API key as /api/ingest.
  */
 
-const { Op } = require('sequelize');
-const { Card, CardTransaction, Point, PointExpiry } = require('../models');
+const { Card, CardTransaction, Point } = require('../models');
 const svc = require('../services/cashbackCycleService');
 const E = require('../services/rewardEngine');
 const V = require('../utils/validate');
@@ -135,10 +134,8 @@ exports.listTransactions = V.ah(async (req, res) => {
 
 // GET /api/external/points
 exports.listPoints = V.ah(async (req, res) => {
-  const [rows, expiries] = await Promise.all([
-    Point.findAll({ where: { userId: req.user.id }, order: [['name', 'ASC']] }),
-    PointExpiry.findAll({ where: { userId: req.user.id, status: 'active', expiryDate: { [Op.gte]: E.todayDateOnly() } }, order: [['expiryDate', 'ASC']] })
-  ]);
+  const rows = await Point.findAll({ where: { userId: req.user.id }, order: [['name', 'ASC']] });
+  const upcoming = (await pointCtrl.upcomingExpiries(req.user.id, rows)).filter((x) => x.daysLeft >= 0);
   res.json({
     generatedAt: new Date().toISOString(),
     points: rows.map((p) => {
@@ -151,9 +148,11 @@ exports.listPoints = V.ah(async (req, res) => {
         valuePerPoint: o.valuePerPoint,
         value: o.value,
         imageUrl: absoluteUrl(req, o.imageUrl),
-        expiries: expiries.filter((x) => x.pointId === p.id).map((x) => ({
-          amount: Number(x.amount), usedAmount: Number(x.usedAmount), remaining: pointCtrl.expiryRemaining(x), expiryDate: x.expiryDate, note: x.note
-        }))
+        expiryRuleText: o.expiryRuleText,
+        expiries: upcoming.filter((x) => x.pointId === p.id && !x.estimated).map((x) => ({
+          amount: x.amount, usedAmount: x.usedAmount, remaining: x.remaining, expiryDate: x.expiryDate, note: x.note
+        })),
+        estimatedExpiries: upcoming.filter((x) => x.pointId === p.id && x.estimated).map((x) => ({ amount: x.amount, expiryDate: x.expiryDate }))
       };
     })
   });

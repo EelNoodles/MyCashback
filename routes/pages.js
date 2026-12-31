@@ -3,6 +3,7 @@
 const express = require('express');
 const { buildSpec } = require('../docs/openapi');
 const { buildDocsModel } = require('../docs/viewModel');
+const { PRESETS } = require('../services/pointExpiry');
 
 const router = express.Router();
 
@@ -22,9 +23,9 @@ router.get('/transactions/map', (req, res) => res.render('transactions-map', {
   active: 'transactions',
   googleMapsApiKey: process.env.GOOGLE_MAPS_API_KEY || ''
 }));
-router.get('/points', page('points', '點數', 'points'));
+router.get('/points', page('points', '點數', 'points', { expiryPresets: PRESETS }));
 router.get('/settings', page('settings', '設定', 'settings'));
-router.get('/tags', page('tags', '卡片與支付方式', 'settings'));
+router.get('/tags', page('tags', '卡片與支付方式', 'tags'));
 router.get('/developers', (req, res) => {
   const spec = buildSpec({ baseUrl: (process.env.BASE_URL || '').replace(/\/$/, '') });
   res.render('developers', {

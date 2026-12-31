@@ -6,6 +6,7 @@
   <header class="appbar">
     <div class="appbar-inner">
       <h1 class="appbar-title">點數</h1>
+      <%- include('partials/cards-link') %>
       <button type="button" class="icon-btn icon-btn-primary" id="newPointBtn" aria-label="新增點數"><svg class="i"><use href="#i-plus"/></svg></button>
     </div>
   </header>
@@ -39,6 +40,18 @@
       <div class="card overflow-hidden"><div class="list" id="expiringList"></div></div>
     </section>
 
+    <section id="trendSection" hidden>
+      <h3 class="section-title"><span>水位趨勢</span></h3>
+      <div class="card card-pad space-y-3">
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <select class="select" id="trendPoint" aria-label="要看哪種點數"></select>
+          <div class="seg" id="trendRange" role="group" aria-label="期間"></div>
+        </div>
+        <div id="trendChart"></div>
+        <p class="hint" id="trendNote">合計時，各點數在加入 App 之前以初始餘額計</p>
+      </div>
+    </section>
+
     <h3 class="section-title"><span>我的點數</span><span class="text-xs font-normal normal-case muted" id="pointCount"></span></h3>
     <div id="pointList"></div>
   </main>
@@ -63,7 +76,10 @@
           </div>
         </div>
         <h3 class="section-title"><span>到期提醒</span><button type="button" id="addExpiryBtn">＋ 新增</button></h3>
+        <div class="mb-2 flex items-center gap-2 px-1 text-[13px]"><span class="min-w-0 flex-1 muted" id="pdRule"></span><button type="button" class="btn btn-xs btn-tonal shrink-0" id="pdRuleBtn">設定效期</button></div>
         <div id="pdExpiries" class="card overflow-hidden"></div>
+        <h3 class="section-title"><span>水位趨勢</span></h3>
+        <div class="card card-pad space-y-3"><div class="seg" id="pdTrendRange" role="group" aria-label="期間"></div><div id="pdTrend"></div></div>
         <h3 class="section-title"><span>時間軸</span><span class="text-xs font-normal normal-case muted" id="pdMonth"></span></h3>
         <div id="pdTimeline" class="card overflow-hidden"></div>
       </div>
@@ -110,7 +126,7 @@
           <label class="field"><span class="label">到期日 *</span><input name="expiryDate" type="date" class="input" required></label>
         </div>
         <label class="field"><span class="label">備註</span><input name="note" class="input" maxlength="500"></label>
-        <span class="hint">每天 21:00 會推播 7 天內到期的點數（需在設定開啟推播）</span>
+        <span class="hint">每天 21:00 會推播 7 天內到期的點數；依效期規則估算的另外在 30 天前先提醒一次（需在設定開啟推播）</span>
         <div class="error-box" id="eError" hidden></div>
       </form>
       <div class="sheet-footer">
@@ -159,6 +175,37 @@
         <label class="field"><span class="label">發行單位</span><input name="issuer" class="input" maxlength="120" placeholder="例如：全聯"></label>
         <label class="field" id="pfBalanceField"><span class="label">目前餘額</span><input name="currentBalance" type="number" inputmode="decimal" min="0" step="0.01" class="input" value="0"></label>
         <label class="field"><span class="label">每點約值（新台幣）</span><input name="valuePerPoint" type="number" inputmode="decimal" min="0" step="0.0001" class="input" placeholder="例如 1；航空哩程約 0.3"><span class="hint">設定後可換算點數總價值；不確定可留空</span></label>
+        <section class="form-section" id="ruleSection">
+          <h3 class="form-section-title">效期計算</h3>
+          <p class="hint !mt-0">設定後會依每筆獲得的日期推算可能的到期日，並列入提醒與推播</p>
+          <button type="button" class="btn btn-tonal btn-sm btn-block !h-auto !whitespace-normal py-2 text-left" id="ruleSuggest" hidden></button>
+          <label class="field"><span class="label">套用常見規則</span><select class="select" id="rulePreset"></select></label>
+          <label class="field"><span class="label">計算方式</span><select class="select" id="ruleType">
+            <option value="none">不估算（無期限或自己記）</option>
+            <option value="after">獲得後一段時間到期</option>
+            <option value="monthly">每個月的固定日期到期</option>
+            <option value="yearly">某一年的固定日期到期</option>
+            <option value="rolling">最後一次異動後起算，全部一起到期</option>
+          </select></label>
+          <div class="space-y-3" data-rule="after rolling">
+            <div class="grid grid-cols-2 gap-2">
+              <label class="field"><span class="label">期間</span><input class="input" id="ruleValue" type="number" inputmode="numeric" min="1" step="1"></label>
+              <label class="field"><span class="label">單位</span><select class="select" id="ruleUnit"><option value="day">天</option><option value="month">個月</option><option value="year">年</option></select></label>
+            </div>
+          </div>
+          <label class="check" data-rule="after"><input type="checkbox" id="ruleMonthEnd"><span class="text-sm">到該月的月底才到期</span></label>
+          <label class="field" data-rule="rolling"><span class="label">哪些異動會重新起算</span><select class="select" id="ruleBasis"><option value="earn">只有獲得點數</option><option value="any">獲得或使用都算</option></select></label>
+          <div class="grid grid-cols-2 gap-2" data-rule="monthly">
+            <label class="field"><span class="label">哪個月</span><select class="select" id="ruleMonths"><option value="0">當月（已過則次月）</option><option value="1">次月</option><option value="2">第 2 個月</option><option value="3">第 3 個月</option><option value="6">第 6 個月</option><option value="12">第 12 個月</option></select></label>
+            <label class="field"><span class="label">幾號</span><select class="select" id="ruleMonthDay"></select></label>
+          </div>
+          <div class="grid grid-cols-3 gap-2" data-rule="yearly">
+            <label class="field"><span class="label">哪一年</span><select class="select" id="ruleYears"><option value="0">當年</option><option value="1">隔年</option><option value="2">第 2 年</option><option value="3">第 3 年</option><option value="4">第 4 年</option><option value="5">第 5 年</option></select></label>
+            <label class="field"><span class="label">月</span><select class="select" id="ruleMonth"></select></label>
+            <label class="field"><span class="label">日</span><select class="select" id="ruleDay"></select></label>
+          </div>
+          <div class="rounded-xl bg-slate-50 p-3 text-[13px] dark:bg-slate-800/60" id="rulePreview" aria-live="polite" hidden></div>
+        </section>
         <label class="field"><span class="label">圖示（選填）</span><input name="image" type="file" accept="image/*" class="block w-full text-sm"></label>
         <label class="field"><span class="label">備註</span><textarea name="note" rows="2" class="textarea"></textarea></label>
         <div class="error-box" id="pfError" hidden></div>
@@ -172,6 +219,8 @@
   </div>
 
   <%- include('partials/footer') %>
+  <script type="application/json" id="expiryPresets"><%- JSON.stringify(expiryPresets).replace(/</g, '\\u003c') %></script>
+  <script src="<%= asset('/js/trend-chart.js') %>"></script>
   <script src="<%= asset('/js/points.js') %>"></script>
 </body>
 </html>

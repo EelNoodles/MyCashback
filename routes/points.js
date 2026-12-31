@@ -29,7 +29,10 @@ const upload = multer({
 const router = express.Router();
 
 router.get('/', ctrl.list);
-router.get('/summary', ctrl.summary); // before '/:id'
+// Fixed paths before '/:id'
+router.get('/summary', ctrl.summary);
+router.get('/trend', ctrl.trend);
+router.get('/expiry-preview', ctrl.previewExpiryRule);
 router.post('/', upload.single('image'), ctrl.create);
 router.get('/:id', ctrl.get);
 router.put('/:id', upload.single('image'), ctrl.update);
@@ -40,6 +43,7 @@ router.post('/:id/histories', ctrl.addHistory);
 router.put('/:id/histories/:hid', ctrl.updateHistory);
 router.delete('/:id/histories/:hid', ctrl.deleteHistory);
 
+router.get('/:id/expiry-estimates', ctrl.listEstimates);
 router.get('/:id/expiries', ctrl.listExpiries);
 router.post('/:id/expiries', ctrl.addExpiry);
 router.put('/:id/expiries/:eid', ctrl.updateExpiry);

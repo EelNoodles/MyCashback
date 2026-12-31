@@ -23,6 +23,7 @@ test('migrations add missing columns to existing tables and backfill set rows', 
   await sequelize.query('ALTER TABLE cashback_events DROP COLUMN minimumSpendScope, DROP COLUMN requiresRegistration, DROP COLUMN registeredAt');
   await sequelize.query('ALTER TABLE point_histories DROP COLUMN targetBalance');
   await sequelize.query('ALTER TABLE point_expiries DROP COLUMN usedAmount');
+  await sequelize.query('ALTER TABLE points DROP COLUMN expiryRule');
   const [u] = await sequelize.query("INSERT INTO users (firebaseUid, createdAt, updatedAt) VALUES ('m1', NOW(), NOW())");
   const [p] = await sequelize.query(`INSERT INTO points (userId, name, currentBalance, createdAt, updatedAt) VALUES (${u}, 'P', 500, NOW(), NOW())`);
   await sequelize.query(`INSERT INTO point_histories (pointId, changeType, delta, balanceAfter, occurredAt, createdAt, updatedAt) VALUES (${p}, 'set', 500, 500, NOW(), NOW(), NOW())`);
@@ -31,7 +32,7 @@ test('migrations add missing columns to existing tables and backfill set rows', 
   r = await runMigrations(sequelize, { log: quiet });
   assert.deepEqual(r.added.sort(), [
     'cards.aliases', 'cashback_events.minimumSpendScope', 'cashback_events.registeredAt',
-    'cashback_events.requiresRegistration', 'point_expiries.usedAmount', 'point_histories.targetBalance'
+    'cashback_events.requiresRegistration', 'point_expiries.usedAmount', 'point_histories.targetBalance', 'points.expiryRule'
   ]);
   assert.equal(r.backfilled.length, 1);
   const [[ev]] = await sequelize.query("SELECT minimumSpendScope, requiresRegistration FROM cashback_events WHERE title = 'old'");
