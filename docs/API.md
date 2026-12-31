@@ -23,7 +23,7 @@
 - [回饋核對](#回饋核對)（5）
 - [交易紀錄](#交易紀錄)（7）
 - [API 金鑰](#api-金鑰)（4）
-- [點數](#點數)（17）
+- [點數](#點數)（20）
 - [卡片與支付方式](#卡片與支付方式)（9）
 - [AI](#ai)（8）
 - [推播](#推播)（2）
@@ -1290,7 +1290,7 @@ curl -X GET 'https://你的網域/api/external/transactions' \
 
 **認證**：API 金鑰
 
-各點數餘額、換算價值與尚未到期的到期提醒。
+各點數餘額、換算價值、尚未到期的到期提醒，以及依效期規則估算的到期批次。
 
 **回應 200**
 
@@ -1311,6 +1311,13 @@ curl -X GET 'https://你的網域/api/external/transactions' \
       "valuePerPoint": 1,
       "value": 1350,
       "imageUrl": null,
+      "expiryRuleText": "獲得的隔年 12/31 到期",
+      "estimatedExpiries": [
+        {
+          "amount": 1215,
+          "expiryDate": "2027-12-31"
+        }
+      ],
       "expiries": [
         {
           "amount": 215,
@@ -3988,11 +3995,13 @@ curl -X DELETE 'https://你的網域/api/transactions/api-keys/1' \
 | `currentBalance` | number | 目前餘額（由歷史紀錄重算） |
 | `valuePerPoint` | number \| null | 每點約值多少新台幣 |
 | `value` | number \| null | 換算新台幣價值 = 餘額 × valuePerPoint |
+| `expiryRule` | PointExpiryRule | 效期規則，依 type 使用不同欄位 |
+| `expiryRuleText` | string \| null | 效期規則的中文說明 |
 | `note` | string \| null | 備註 |
 | `monthEarned` | number | 本月獲得（列表時提供） |
 | `monthSpent` | number | 本月使用（列表時提供） |
 | `monthNet` | number | 本月淨增減 = 獲得 − 使用 ± 校正；建立點數時的初始餘額不算（列表時提供） |
-| `nextExpiry` | object \| null | 最近一筆啟用中的到期提醒（列表時提供） |
+| `nextExpiry` | object \| null | 最近一筆到期：啟用中的提醒或依規則估算（列表時提供） |
 
 ```json
 [
@@ -4005,12 +4014,20 @@ curl -X DELETE 'https://你的網域/api/transactions/api-keys/1' \
     "currentBalance": 1350,
     "valuePerPoint": 1,
     "value": 1350,
+    "expiryRule": {
+      "type": "yearly",
+      "years": 1,
+      "month": 12,
+      "day": 31
+    },
+    "expiryRuleText": "獲得的隔年 12/31 到期",
     "note": null,
     "monthEarned": 120,
     "monthSpent": 0,
     "monthNet": 120,
     "nextExpiry": {
       "id": 9,
+      "estimated": false,
       "amount": 215,
       "usedAmount": 80,
       "remaining": 135,
@@ -4048,6 +4065,7 @@ curl -X GET 'https://你的網域/api/points' \
 | `issuer` | string | 發行單位 |
 | `currentBalance` | number | 建立時的初始餘額（僅新增時） |
 | `valuePerPoint` | number | 每點約值多少新台幣 |
+| `expiryRule` | string | 效期規則 PointExpiryRule（multipart 時傳 JSON 字串；空字串=不估算） |
 | `note` | string | 備註 |
 | `image` | file | 圖片（multipart） |
 | `removeImage` | boolean | true=移除圖片 |
@@ -4073,11 +4091,13 @@ curl -X GET 'https://你的網域/api/points' \
 | `currentBalance` | number | 目前餘額（由歷史紀錄重算） |
 | `valuePerPoint` | number \| null | 每點約值多少新台幣 |
 | `value` | number \| null | 換算新台幣價值 = 餘額 × valuePerPoint |
+| `expiryRule` | PointExpiryRule | 效期規則，依 type 使用不同欄位 |
+| `expiryRuleText` | string \| null | 效期規則的中文說明 |
 | `note` | string \| null | 備註 |
 | `monthEarned` | number | 本月獲得（列表時提供） |
 | `monthSpent` | number | 本月使用（列表時提供） |
 | `monthNet` | number | 本月淨增減 = 獲得 − 使用 ± 校正；建立點數時的初始餘額不算（列表時提供） |
-| `nextExpiry` | object \| null | 最近一筆啟用中的到期提醒（列表時提供） |
+| `nextExpiry` | object \| null | 最近一筆到期：啟用中的提醒或依規則估算（列表時提供） |
 
 ```json
 {
@@ -4089,12 +4109,20 @@ curl -X GET 'https://你的網域/api/points' \
   "currentBalance": 1350,
   "valuePerPoint": 1,
   "value": 1350,
+  "expiryRule": {
+    "type": "yearly",
+    "years": 1,
+    "month": 12,
+    "day": 31
+  },
+  "expiryRuleText": "獲得的隔年 12/31 到期",
   "note": null,
   "monthEarned": 120,
   "monthSpent": 0,
   "monthNet": 120,
   "nextExpiry": {
     "id": 9,
+    "estimated": false,
     "amount": 215,
     "usedAmount": 80,
     "remaining": 135,
@@ -4125,7 +4153,7 @@ curl -X POST 'https://你的網域/api/points' \
 
 **認證**：登入 Session
 
-全部點數合計、本月增減（獲得 / 使用 / 校正）與 30 天內需盡快使用的到期點數（已扣除分次使用的部分）。
+全部點數合計、本月增減（獲得 / 使用 / 校正）與 30 天內需盡快使用的到期點數（已扣除分次使用的部分）。有設定效期規則的點數會加上估算的到期批次，同一種點數依「已過 / 7 天內 / 30 天內」合併。
 
 **回應 200**
 
@@ -4156,6 +4184,7 @@ curl -X POST 'https://你的網域/api/points' \
     "items": [
       {
         "expiryId": 9,
+        "estimated": false,
         "pointId": 4,
         "pointName": "全聯福利點",
         "imageUrl": null,
@@ -4163,7 +4192,9 @@ curl -X POST 'https://你的網域/api/points' \
         "usedAmount": 80,
         "remaining": 135,
         "expiryDate": "2026-11-20",
-        "daysLeft": 5
+        "lastExpiryDate": "2026-11-20",
+        "daysLeft": 5,
+        "extendBy": null
       }
     ]
   }
@@ -4180,6 +4211,114 @@ curl -X POST 'https://你的網域/api/points' \
 
 ```bash
 curl -X GET 'https://你的網域/api/points/summary' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
+
+### `GET /api/points/trend` — 點數水位趨勢
+
+**認證**：登入 Session
+
+每日結束時的餘額。約 3 個月內為每日、2 年內為每週、更長為每 30 天一點；從第一筆紀錄開始。全部合計時，點數在第一筆紀錄之前以其初始餘額計（加入點數不算增加）。
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `range` | query | string | 期間（30d / 90d / 1y / all） |
+| `pointId` | query | integer | 只看某一種點數；不填=全部合計 |
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `range` | string | 期間 |
+| `stepDays` | integer | 每點間隔天數 |
+| `from` | date \| null | 起日 |
+| `to` | date \| null | 迄日 |
+| `change` | number | 期間增減 |
+| `items` | object[] |  |
+
+```json
+{
+  "range": "30d",
+  "stepDays": 1,
+  "from": "2026-11-14",
+  "to": "2026-11-15",
+  "change": 120,
+  "items": [
+    {
+      "date": "2026-11-14",
+      "balance": 1230,
+      "value": 1230
+    },
+    {
+      "date": "2026-11-15",
+      "balance": 1350,
+      "value": 1350
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 400 | `INVALID_RANGE` | range 錯誤 |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+| 404 | `NOT_FOUND` | 找不到此點數 |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/points/trend' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
+
+### `GET /api/points/expiry-preview` — 試算效期規則
+
+**認證**：登入 Session
+
+檢查規則並回傳中文說明，以及今天獲得的點數會在哪天到期。
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `rule` | query | string | PointExpiryRule 的 JSON 字串 |
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `rule` | PointExpiryRule | 效期規則，依 type 使用不同欄位 |
+| `text` | string \| null | 中文說明 |
+| `ifEarnedToday` | date \| null | 今天獲得的點數的到期日 |
+
+```json
+{
+  "rule": {
+    "type": "after",
+    "value": 180,
+    "unit": "day",
+    "monthEnd": false
+  },
+  "text": "獲得後 180 天到期",
+  "ifEarnedToday": "2027-05-14"
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 400 | `INVALID_EXPIRY_RULE` | 規則錯誤 |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/points/expiry-preview' \
   -H 'Cookie: session=<登入後的 session cookie>'
 ```
 
@@ -4205,11 +4344,13 @@ curl -X GET 'https://你的網域/api/points/summary' \
 | `currentBalance` | number | 目前餘額（由歷史紀錄重算） |
 | `valuePerPoint` | number \| null | 每點約值多少新台幣 |
 | `value` | number \| null | 換算新台幣價值 = 餘額 × valuePerPoint |
+| `expiryRule` | PointExpiryRule | 效期規則，依 type 使用不同欄位 |
+| `expiryRuleText` | string \| null | 效期規則的中文說明 |
 | `note` | string \| null | 備註 |
 | `monthEarned` | number | 本月獲得（列表時提供） |
 | `monthSpent` | number | 本月使用（列表時提供） |
 | `monthNet` | number | 本月淨增減 = 獲得 − 使用 ± 校正；建立點數時的初始餘額不算（列表時提供） |
-| `nextExpiry` | object \| null | 最近一筆啟用中的到期提醒（列表時提供） |
+| `nextExpiry` | object \| null | 最近一筆到期：啟用中的提醒或依規則估算（列表時提供） |
 
 ```json
 {
@@ -4221,12 +4362,20 @@ curl -X GET 'https://你的網域/api/points/summary' \
   "currentBalance": 1350,
   "valuePerPoint": 1,
   "value": 1350,
+  "expiryRule": {
+    "type": "yearly",
+    "years": 1,
+    "month": 12,
+    "day": 31
+  },
+  "expiryRuleText": "獲得的隔年 12/31 到期",
   "note": null,
   "monthEarned": 120,
   "monthSpent": 0,
   "monthNet": 120,
   "nextExpiry": {
     "id": 9,
+    "estimated": false,
     "amount": 215,
     "usedAmount": 80,
     "remaining": 135,
@@ -4270,6 +4419,7 @@ curl -X GET 'https://你的網域/api/points/1' \
 | `issuer` | string | 發行單位 |
 | `currentBalance` | number | 建立時的初始餘額（僅新增時） |
 | `valuePerPoint` | number | 每點約值多少新台幣 |
+| `expiryRule` | string | 效期規則 PointExpiryRule（multipart 時傳 JSON 字串；空字串=不估算） |
 | `note` | string | 備註 |
 | `image` | file | 圖片（multipart） |
 | `removeImage` | boolean | true=移除圖片 |
@@ -4292,11 +4442,13 @@ curl -X GET 'https://你的網域/api/points/1' \
 | `currentBalance` | number | 目前餘額（由歷史紀錄重算） |
 | `valuePerPoint` | number \| null | 每點約值多少新台幣 |
 | `value` | number \| null | 換算新台幣價值 = 餘額 × valuePerPoint |
+| `expiryRule` | PointExpiryRule | 效期規則，依 type 使用不同欄位 |
+| `expiryRuleText` | string \| null | 效期規則的中文說明 |
 | `note` | string \| null | 備註 |
 | `monthEarned` | number | 本月獲得（列表時提供） |
 | `monthSpent` | number | 本月使用（列表時提供） |
 | `monthNet` | number | 本月淨增減 = 獲得 − 使用 ± 校正；建立點數時的初始餘額不算（列表時提供） |
-| `nextExpiry` | object \| null | 最近一筆啟用中的到期提醒（列表時提供） |
+| `nextExpiry` | object \| null | 最近一筆到期：啟用中的提醒或依規則估算（列表時提供） |
 
 ```json
 {
@@ -4308,12 +4460,20 @@ curl -X GET 'https://你的網域/api/points/1' \
   "currentBalance": 1350,
   "valuePerPoint": 1,
   "value": 1350,
+  "expiryRule": {
+    "type": "yearly",
+    "years": 1,
+    "month": 12,
+    "day": 31
+  },
+  "expiryRuleText": "獲得的隔年 12/31 到期",
   "note": null,
   "monthEarned": 120,
   "monthSpent": 0,
   "monthNet": 120,
   "nextExpiry": {
     "id": 9,
+    "estimated": false,
     "amount": 215,
     "usedAmount": 80,
     "remaining": 135,
@@ -4406,12 +4566,20 @@ curl -X DELETE 'https://你的網域/api/points/1' \
     "currentBalance": 1350,
     "valuePerPoint": 1,
     "value": 1350,
+    "expiryRule": {
+      "type": "yearly",
+      "years": 1,
+      "month": 12,
+      "day": 31
+    },
+    "expiryRuleText": "獲得的隔年 12/31 到期",
     "note": null,
     "monthEarned": 120,
     "monthSpent": 0,
     "monthNet": 120,
     "nextExpiry": {
       "id": 9,
+      "estimated": false,
       "amount": 215,
       "usedAmount": 80,
       "remaining": 135,
@@ -4637,6 +4805,63 @@ curl -X DELETE 'https://你的網域/api/points/1/histories/1' \
   -H 'Cookie: session=<登入後的 session cookie>'
 ```
 
+### `GET /api/points/{id}/expiry-estimates` — 依效期規則估算到期批次
+
+**認證**：登入 Session
+
+由時間軸推算：使用時先扣最快到期的；已設定到期提醒的數量不重複計算。沒有設定規則時 items 為空。
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `id` * | path | integer | 點數 ID |
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `rule` | PointExpiryRule | 效期規則，依 type 使用不同欄位 |
+| `text` | string \| null | 規則說明 |
+| `items` | object[] |  |
+
+```json
+{
+  "rule": {
+    "type": "yearly",
+    "years": 1,
+    "month": 12,
+    "day": 31
+  },
+  "text": "獲得的隔年 12/31 到期",
+  "items": [
+    {
+      "expiryDate": "2027-12-31",
+      "amount": 1215,
+      "daysLeft": 411,
+      "earnedFrom": "2026-02-01",
+      "earnedTo": "2026-11-15",
+      "approximate": true,
+      "extendBy": null
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+| 404 | `NOT_FOUND` | 找不到此點數 |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/points/1/expiry-estimates' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
+
 ### `GET /api/points/{id}/expiries` — 列出到期提醒
 
 **認證**：登入 Session
@@ -4711,7 +4936,7 @@ curl -X GET 'https://你的網域/api/points/1/expiries' \
 
 **認證**：登入 Session
 
-每天 21:00 推播會提醒 7 天內到期的點數。
+每天 21:00 推播會提醒 7 天內到期的點數（依規則估算的另在 30 天前提醒一次）。
 
 **參數**
 

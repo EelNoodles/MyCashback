@@ -532,6 +532,64 @@ test('points: partial use of an expiring batch, linked spend records, summary', 
   assert.equal((await srv.del(`/api/points/${pid}`)).status, 200);
 });
 
+test('points: expiry rule → estimates in list, summary, dashboard and external API; trend', async (t) => {
+  if (!needDb(t)) return;
+  const user = 'ruleuser';
+  const as = { user };
+  const noon = (n) => `${dayOffset(n)}T12:00:00+08:00`;
+  assert.equal((await srv.post('/api/points', { name: 'x', expiryRule: { type: 'after', value: 0, unit: 'day' } }, as)).body.error, 'INVALID_EXPIRY_RULE');
+  const p = await srv.post('/api/points', { name: '規則點數', valuePerPoint: 0.5, expiryRule: JSON.stringify({ type: 'after', value: 30, unit: 'day' }) }, as);
+  assert.equal(p.status, 201, p.text);
+  assert.deepEqual(p.body.expiryRule, { type: 'after', value: 30, unit: 'day', monthEnd: false });
+  assert.equal(p.body.expiryRuleText, '獲得後 30 天到期');
+  const base = `/api/points/${p.body.id}`;
+  for (const [amount, n] of [[100, -40], [40, -27], [60, -25], [70, -5]]) {
+    assert.equal((await srv.post(`${base}/histories`, { changeType: 'earn', amount, occurredAt: noon(n) }, as)).status, 201);
+  }
+
+  let est = (await srv.get(`${base}/expiry-estimates`, as)).body;
+  assert.deepEqual(est.items.map((x) => [x.expiryDate, x.amount, x.daysLeft]), [[dayOffset(-10), 100, -10], [dayOffset(3), 40, 3], [dayOffset(5), 60, 5], [dayOffset(25), 70, 25]]);
+
+  const sum = (await srv.get('/api/points/summary', as)).body.expiring;
+  assert.deepEqual([sum.overdue, sum.within7, sum.within30], [100, 100, 170]);
+  assert.deepEqual(sum.items.map((x) => [x.estimated, x.expiryId, x.remaining, x.expiryDate, x.lastExpiryDate]), [
+    [true, null, 100, dayOffset(-10), dayOffset(-10)], [true, null, 100, dayOffset(3), dayOffset(5)], [true, null, 70, dayOffset(25), dayOffset(25)]
+  ]);
+  const attn = (await srv.get('/api/dashboard/summary', as)).body.attention;
+  assert.deepEqual(attn.map((a) => [a.type, a.severity, a.estimated, a.daysLeft]), [
+    ['point_expiring', 'high', true, 3], ['point_expiring', 'medium', true, -10], ['point_expiring', 'low', true, 25]
+  ]);
+
+  // A reminder the user set covers its points; correcting the balance clears the lapsed batch.
+  await srv.post(`${base}/expiries`, { amount: 60, expiryDate: dayOffset(5) }, as);
+  await srv.post(`${base}/histories`, { changeType: 'set', amount: 170 }, as);
+  est = (await srv.get(`${base}/expiry-estimates`, as)).body;
+  assert.deepEqual(est.items.map((x) => [x.expiryDate, x.amount]), [[dayOffset(3), 40], [dayOffset(25), 70]]);
+  const listed = (await srv.get('/api/points', as)).body[0];
+  assert.deepEqual([listed.nextExpiry.estimated, listed.nextExpiry.remaining, listed.nextExpiry.daysLeft], [true, 40, 3]);
+
+  const tr = (await srv.get(`/api/points/trend?range=30d&pointId=${p.body.id}`, as)).body;
+  assert.equal(tr.items.length, 31);
+  assert.deepEqual([tr.items[0].balance, tr.items[30].balance, tr.items[30].value, tr.change], [100, 170, 85, 70]);
+  assert.equal(tr.items.find((x) => x.date === dayOffset(-6)).balance, 200);
+  const all = (await srv.get('/api/points/trend?range=all', as)).body;
+  assert.deepEqual([all.from, all.to, all.items.length], [dayOffset(-40), dayOffset(0), 41], 'starts at the first record');
+  const added = await srv.post('/api/points', { name: '今天才加入', currentBalance: 1000 }, as);
+  const both = (await srv.get('/api/points/trend?range=all', as)).body;
+  assert.deepEqual([both.items[0].balance, both.items[40].balance, both.change], [1100, 1170, 70], 'adding a point is not a gain');
+  await srv.del(`/api/points/${added.body.id}`, as);
+  assert.equal((await srv.get('/api/points/trend?range=1w', as)).body.error, 'INVALID_RANGE');
+  assert.equal((await srv.get(`/api/points/trend?pointId=${p.body.id}`)).status, 404, 'another user');
+
+  const preview = await srv.get(`/api/points/expiry-preview?rule=${encodeURIComponent(JSON.stringify({ type: 'after', value: 10, unit: 'day' }))}`, as);
+  assert.equal(preview.body.ifEarnedToday, dayOffset(10));
+  // Untouched by an unrelated edit; '' clears it.
+  assert.ok((await srv.put(base, { issuer: 'A' }, as)).body.expiryRule);
+  assert.equal((await srv.put(base, { expiryRule: '' }, as)).body.expiryRule, null);
+  assert.deepEqual((await srv.get(`${base}/expiry-estimates`, as)).body.items, []);
+  await srv.del(base, as);
+});
+
 test('dashboard summary: attention items and totals', async (t) => {
   if (!needDb(t)) return;
   await srv.post('/api/cashback', { title: '待登錄活動', startDate: dayOffset(-1), endDate: dayOffset(2), cashbackPercent: 2, maxReward: 100, cardIds: [ids.card2], requiresRegistration: true });

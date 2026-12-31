@@ -5,17 +5,20 @@
   const F = A.fmt;
   const $ = (id) => document.getElementById(id);
 
-  const state = { points: [], current: null, histories: [], expiries: [], hType: 'earn' };
+  const state = { points: [], current: null, histories: [], expiries: [], estimates: { items: [] }, hType: 'earn' };
 
   // Signed amount: +12 / −30 / ±0, and the matching text colour.
   const signed = (n) => (n > 0 ? '+' + F.num(n) : n < 0 ? '−' + F.num(-n) : '±0');
   const toneOf = (n) => (n > 0 ? 'text-emerald-600 dark:text-emerald-400' : n < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-600 dark:text-slate-300');
+  const estDaysLabel = (d) => (d < 0 ? '可能已過期' : d === 0 ? '今天可能到期' : `約 ${d} 天後到期`);
   const daysLabel = (d) => (d < 0 ? '已過期' : d === 0 ? '今天到期' : `${d} 天後到期`);
 
   function pointRow(p) {
     const exp = p.nextExpiry;
     const expBadge = exp
-      ? `<span class="badge ${exp.daysLeft <= 7 ? 'badge-rose' : 'badge-amber'}">${F.num(exp.remaining ?? exp.amount)} 點 ${daysLabel(exp.daysLeft)}</span>`
+      ? (exp.estimated
+        ? `<span class="badge ${exp.daysLeft > 30 ? 'badge-slate' : (exp.daysLeft >= 0 && exp.daysLeft <= 7 ? 'badge-rose' : 'badge-amber')}">約 ${F.num(exp.remaining)} 點 ${exp.daysLeft > 30 ? `${F.date(exp.expiryDate)} 到期` : estDaysLabel(exp.daysLeft)}</span>`
+        : `<span class="badge ${exp.daysLeft <= 7 ? 'badge-rose' : 'badge-amber'}">${F.num(exp.remaining ?? exp.amount)} 點 ${daysLabel(exp.daysLeft)}</span>`)
       : '';
     const month = p.monthNet
       ? `<span class="text-[12px] muted">本月 <span class="money ${toneOf(p.monthNet)}">${signed(p.monthNet)}</span></span>`
@@ -51,20 +54,22 @@
     $('sumExp30').classList.toggle('text-amber-600', ex.within30 > 0);
 
     $('expiringSection').hidden = !ex.items.length;
-    $('expiringMeta').textContent = ex.overdue > 0 ? `${F.num(ex.overdue)} 點已過期未處理` : '30 天內，依到期日排序';
+    $('expiringMeta').textContent = ex.overdue > 0 ? `${F.num(ex.overdue)} 點已過期待處理` : '30 天內，依到期日排序';
     $('expiringList').innerHTML = ex.items.map((x) => `<div class="row">
       <button type="button" class="flex min-w-0 flex-1 items-center gap-3 text-left" data-point="${x.pointId}">
         ${A.avatar(x.pointName || '?', x.imageUrl)}
         <span class="min-w-0 flex-1">
           <span class="block truncate text-[15px] font-semibold">${esc(x.pointName || '點數')}</span>
-          <span class="block text-[12px] muted">${F.date(x.expiryDate, { year: true })}${x.usedAmount > 0 ? `・原 ${F.num(x.amount)}，已用 ${F.num(x.usedAmount)}` : ''}</span>
+          <span class="block text-[12px] muted">${x.estimated ? '估算 ' : ''}${F.date(x.expiryDate, { year: true })}${x.lastExpiryDate !== x.expiryDate ? ` 起，到 ${F.date(x.lastExpiryDate)}` : ''}${x.extendBy && x.daysLeft >= 0 ? `・再${x.extendBy === 'any' ? '獲得或使用' : '獲得'}一次可延長` : ''}${x.usedAmount > 0 ? `・原 ${F.num(x.amount)}，已用 ${F.num(x.usedAmount)}` : ''}</span>
         </span>
         <span class="shrink-0 text-right">
           <span class="block text-[17px] font-bold money">${F.num(x.remaining)}</span>
-          <span class="badge ${x.daysLeft <= 7 ? 'badge-rose' : 'badge-amber'}">${daysLabel(x.daysLeft)}</span>
+          <span class="badge ${x.daysLeft <= 7 && !(x.estimated && x.daysLeft < 0) ? 'badge-rose' : 'badge-amber'}">${x.estimated ? estDaysLabel(x.daysLeft) : daysLabel(x.daysLeft)}</span>
         </span>
       </button>
-      <button type="button" class="btn btn-xs btn-tonal shrink-0" data-quick-use="${x.expiryId}" data-quick-point="${x.pointId}">使用</button>
+      ${x.estimated
+    ? `<button type="button" class="btn btn-xs btn-tonal shrink-0" data-quick-change="${x.daysLeft < 0 ? 'set' : 'spend'}" data-quick-point="${x.pointId}">${x.daysLeft < 0 ? '校正' : '使用'}</button>`
+    : `<button type="button" class="btn btn-xs btn-tonal shrink-0" data-quick-use="${x.expiryId}" data-quick-point="${x.pointId}">使用</button>`}
     </div>`).join('');
   }
 
@@ -73,6 +78,7 @@
       const [points, summary] = await Promise.all([A.get('/points'), A.get('/points/summary')]);
       state.points = points;
       renderSummary(summary);
+      renderTrend();
       $('pointCount').textContent = state.points.length ? `${state.points.length} 種` : '';
       $('pointList').innerHTML = state.points.length
         ? `<div class="card overflow-hidden"><div class="list">${state.points.map(pointRow).join('')}</div></div>`
@@ -130,6 +136,89 @@
     </div>`;
   }
 
+  function estimateRow(x) {
+    const from = F.date(x.earnedFrom, { year: true });
+    const earned = x.earnedFrom === x.earnedTo ? from : `${from}～${F.date(x.earnedTo)}`;
+    const tone = x.daysLeft < 0 ? 'badge-amber' : (x.daysLeft <= 7 ? 'badge-rose' : (x.daysLeft <= 30 ? 'badge-amber' : 'badge-slate'));
+    return `<div class="px-4 py-3">
+      <div class="flex items-center gap-2">
+        <span class="min-w-0 flex-1">
+          <span class="block text-sm font-semibold">約 ${F.num(x.amount)} 點・${F.date(x.expiryDate, { year: true })} 到期</span>
+          <span class="block text-[12px] muted">估算・${x.extendBy ? '最後異動' : '獲得日'} ${earned}${x.approximate ? '（含校正餘額，實際日期可能更早）' : ''}</span>
+        </span>
+        <span class="badge ${tone}">${estDaysLabel(x.daysLeft)}</span>
+      </div>
+      <div class="mt-2">${x.daysLeft < 0
+    ? '<button type="button" class="btn btn-xs btn-tonal" data-est-fix>核對並校正餘額</button>'
+    : `<button type="button" class="btn btn-xs btn-secondary" data-est-confirm="${x.expiryDate}">改成確定的到期提醒</button>`}</div>
+    </div>`;
+  }
+  const EST_SHOWN = 4;
+  function renderExpiries(all) {
+    const est = state.estimates.items;
+    const shown = all ? est : est.slice(0, EST_SHOWN);
+    const rows = state.expiries.map(expiryRow).concat(shown.map(estimateRow));
+    if (shown.length < est.length) rows.push(`<button type="button" class="row row-tap w-full justify-center text-sm font-medium text-brand-600 dark:text-brand-400" data-est-all>顯示其餘 ${est.length - shown.length} 批估算</button>`);
+    $('pdRule').textContent = state.estimates.text ? `效期規則：${state.estimates.text}` : '還沒設定效期規則，設定後可自動估算到期日';
+    $('pdExpiries').innerHTML = rows.length ? `<div class="list">${rows.join('')}</div>` : '<div class="px-4 py-4 text-center text-sm muted">沒有即將到期的點數</div>';
+  }
+
+  // ─── Trend charts ───
+  const RANGES = [['30d', '30 天'], ['90d', '90 天'], ['1y', '1 年'], ['all', '全部']];
+  /** Wires a range switch to a chart box. `source()` → { pointId, value, name }. */
+  function trendPanel(seg, box, source) {
+    let range = A.store.get('trendRange', '90d');
+    let latest = 0;
+    seg.innerHTML = RANGES.map(([v, label]) => `<button type="button" data-range="${v}">${label}</button>`).join('');
+    async function draw() {
+      const { pointId, value, name } = source();
+      const token = ++latest;
+      A.setPressed(seg, '[data-range]', range, 'range');
+      box.style.opacity = '0.5';
+      try {
+        const t = await A.get(`/points/trend?range=${range}${pointId ? `&pointId=${pointId}` : ''}`);
+        if (token !== latest) return; // a newer request has taken over
+        window.TrendChart.render(box, t.items.map((x) => ({ date: x.date, value: value ? x.value : x.balance })), {
+          label: name,
+          format: value ? (n) => F.money(n, { decimals: 0 }) : (n) => `${F.num(n)} 點`
+        });
+      } catch (err) {
+        if (token === latest) box.innerHTML = A.errorState(err);
+      } finally {
+        if (token === latest) box.style.opacity = '';
+      }
+    }
+    seg.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-range]');
+      if (!b) return;
+      range = b.dataset.range;
+      A.store.set('trendRange', range);
+      draw();
+    });
+    return draw;
+  }
+  const trendSel = $('trendPoint');
+  const drawTrend = trendPanel($('trendRange'), $('trendChart'), () => {
+    const v = trendSel.value;
+    $('trendNote').hidden = /^\d+$/.test(v);
+    return {
+      pointId: /^\d+$/.test(v) ? v : null,
+      value: v === 'value',
+      name: `${trendSel.options[trendSel.selectedIndex].textContent}趨勢`
+    };
+  });
+  const drawPointTrend = trendPanel($('pdTrendRange'), $('pdTrend'), () => ({ pointId: state.current.id, name: `${state.current.name}趨勢` }));
+  trendSel.addEventListener('change', drawTrend);
+  function renderTrend() {
+    $('trendSection').hidden = !state.points.length;
+    if (!state.points.length) return;
+    const keep = trendSel.value;
+    const valued = state.points.some((p) => p.valuePerPoint != null);
+    trendSel.innerHTML = `<option value="all">全部點數合計</option>${valued ? '<option value="value">全部約值（新台幣）</option>' : ''}${state.points.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}`;
+    if (keep && [...trendSel.options].some((o) => o.value === keep)) trendSel.value = keep;
+    drawTrend();
+  }
+
   async function openPoint(id, keepOpen) {
     state.current = state.points.find((p) => p.id === Number(id));
     if (!state.current) return;
@@ -140,16 +229,18 @@
       A.sheet.open('pointSheet');
     }
     try {
-      const [h, ex] = await Promise.all([A.get(`/points/${id}/histories`), A.get(`/points/${id}/expiries`)]);
+      drawPointTrend();
+      const [h, ex, est] = await Promise.all([A.get(`/points/${id}/histories`), A.get(`/points/${id}/expiries`), A.get(`/points/${id}/expiry-estimates`)]);
       state.histories = h.histories;
       state.expiries = ex;
+      state.estimates = est;
       const p = h.point;
       $('pdBalance').textContent = F.num(p.currentBalance);
       $('pdValue').textContent = p.value != null ? `約值 ${F.money(p.value, { decimals: 0 })}（每點 ${F.num(p.valuePerPoint, 4)} 元）` : (p.issuer || '');
       const m = (h.stats || [])[0];
       $('pdMonth').textContent = m ? `${m.period} 淨 ${signed(m.net)}（+${F.num(m.earned)} / −${F.num(m.spent)}）` : '';
       $('pdTimeline').innerHTML = h.histories.length ? `<div class="list">${h.histories.map(historyRow).join('')}</div>` : A.emptyState('clock', '還沒有紀錄');
-      $('pdExpiries').innerHTML = ex.length ? `<div class="list">${ex.map(expiryRow).join('')}</div>` : '<div class="px-4 py-4 text-center text-sm muted">沒有設定到期提醒</div>';
+      renderExpiries();
     } catch (err) {
       $('pdTimeline').innerHTML = A.errorState(err);
     }
@@ -234,6 +325,16 @@
     A.sheet.open('expirySheet');
   }
   $('addExpiryBtn').addEventListener('click', () => openExpiry(null));
+  $('pdExpiries').addEventListener('click', (e) => {
+    const confirm = e.target.closest('[data-est-confirm]');
+    if (confirm) {
+      const x = state.estimates.items.find((y) => y.expiryDate === confirm.dataset.estConfirm);
+      openExpiry(null);
+      eForm.amount.value = x.amount;
+      eForm.expiryDate.value = x.expiryDate;
+    } else if (e.target.closest('[data-est-fix]')) openHistory(null, 'set');
+    else if (e.target.closest('[data-est-all]')) renderExpiries(true);
+  });
   $('pdExpiries').addEventListener('click', async (e) => {
     const t = e.target.closest('[data-toggle-expiry]');
     const ed = e.target.closest('[data-expiry]');
@@ -333,6 +434,94 @@
 
   // ─── Point form ───
   const pForm = $('pointForm');
+
+  // Expiry rule fields ⇄ rule object
+  const PRESETS = JSON.parse($('expiryPresets').textContent);
+  const days = (n) => Array.from({ length: n }, (_, i) => `<option value="${i + 1}">${i + 1} 日</option>`).join('');
+  $('ruleMonthDay').innerHTML = days(30) + '<option value="31">月底</option>';
+  $('ruleDay').innerHTML = days(31);
+  $('ruleMonth').innerHTML = Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}">${i + 1} 月</option>`).join('');
+  $('rulePreset').innerHTML = '<option value="">選擇點數…</option>' + PRESETS.map((x) => `<option value="${x.id}">${esc(x.label)}：${esc(x.text)}</option>`).join('');
+  let ruleNote = '';
+
+  function ensureOption(sel, value, label) {
+    if (![...sel.options].some((o) => o.value === String(value))) sel.add(new Option(label, value));
+    sel.value = value;
+  }
+  function setRule(r) {
+    const type = r ? r.type : 'none';
+    $('ruleType').value = type;
+    $('ruleValue').value = r && r.value ? r.value : 180;
+    $('ruleUnit').value = (r && r.unit) || 'day';
+    $('ruleMonthEnd').checked = !!(r && r.monthEnd);
+    $('ruleBasis').value = (r && r.basis) || 'earn';
+    ensureOption($('ruleMonths'), type === 'monthly' ? r.months : 1, `第 ${r && r.months} 個月`);
+    $('ruleMonthDay').value = type === 'monthly' ? r.day : 31;
+    ensureOption($('ruleYears'), type === 'yearly' ? r.years : 1, `第 ${r && r.years} 年`);
+    $('ruleMonth').value = type === 'yearly' ? r.month : 12;
+    $('ruleDay').value = type === 'yearly' ? r.day : 31;
+    refreshRule();
+  }
+  function getRule() {
+    const n = (id) => Number($(id).value);
+    switch ($('ruleType').value) {
+      case 'after': return { type: 'after', value: n('ruleValue'), unit: $('ruleUnit').value, monthEnd: $('ruleMonthEnd').checked };
+      case 'monthly': return { type: 'monthly', months: n('ruleMonths'), day: n('ruleMonthDay') };
+      case 'yearly': return { type: 'yearly', years: n('ruleYears'), month: n('ruleMonth'), day: n('ruleDay') };
+      case 'rolling': return { type: 'rolling', value: n('ruleValue'), unit: $('ruleUnit').value, basis: $('ruleBasis').value };
+      default: return null;
+    }
+  }
+  let previewToken = 0;
+  const loadPreview = A.debounce(async (token) => {
+    const rule = getRule();
+    if (!rule) return;
+    let text;
+    try {
+      const r = await A.get(`/points/expiry-preview?rule=${encodeURIComponent(JSON.stringify(rule))}`);
+      text = `${r.text}。今天獲得的點數，預計 ${F.date(r.ifEarnedToday, { year: true })} 到期。${ruleNote}`;
+    } catch (err) { text = err.message; }
+    if (token !== previewToken) return;
+    $('rulePreview').textContent = text;
+    $('rulePreview').hidden = false;
+  }, 200);
+  function suggestPreset() {
+    const name = pForm.name.value.trim();
+    const hit = name && $('ruleType').value === 'none' ? PRESETS.find((x) => new RegExp(x.match, 'i').test(name)) : null;
+    $('ruleSuggest').hidden = !hit;
+    if (hit) {
+      $('ruleSuggest').dataset.preset = hit.id;
+      $('ruleSuggest').textContent = `套用 ${hit.label} 的規則：${hit.text}`;
+    }
+  }
+  function refreshRule() {
+    const type = $('ruleType').value;
+    document.querySelectorAll('#ruleSection [data-rule]').forEach((el) => { el.hidden = !el.dataset.rule.split(' ').includes(type); });
+    if (type === 'none') $('rulePreview').hidden = true;
+    suggestPreset();
+    loadPreview(++previewToken);
+  }
+  function applyPreset(id) {
+    const x = PRESETS.find((y) => y.id === id);
+    if (!x) return;
+    ruleNote = `${x.note ? x.note + '。' : ''}${x.official ? '依發行單位公告' : '依媒體整理'}（2026/12 查詢），限時贈點可能更早到期，請以官方 App 為準。`;
+    setRule(x.rule);
+    $('rulePreset').value = id;
+  }
+  $('rulePreset').addEventListener('change', () => applyPreset($('rulePreset').value));
+  $('ruleSuggest').addEventListener('click', () => applyPreset($('ruleSuggest').dataset.preset));
+  pForm.name.addEventListener('input', suggestPreset);
+  $('ruleSection').addEventListener('input', (e) => {
+    if (e.target === $('rulePreset')) return;
+    $('rulePreset').value = ''; // edited by hand → no longer the preset
+    ruleNote = '';
+    refreshRule();
+  });
+  $('pdRuleBtn').addEventListener('click', () => {
+    openPointForm(state.current);
+    $('ruleSection').scrollIntoView({ block: 'start' });
+  });
+
   function openPointForm(p) {
     pForm.reset();
     A.showError($('pfError'), '');
@@ -346,6 +535,9 @@
       pForm.valuePerPoint.value = p.valuePerPoint != null ? p.valuePerPoint : '';
       pForm.note.value = p.note || '';
     }
+    ruleNote = '';
+    $('rulePreset').value = '';
+    setRule(p ? p.expiryRule : null);
     A.sheet.open('pointFormSheet');
   }
   $('newPointBtn').addEventListener('click', () => openPointForm(null));
@@ -359,6 +551,8 @@
     fd.delete('id');
     if (!(fd.get('image') && fd.get('image').size > 0)) fd.delete('image');
     if (id) fd.delete('currentBalance');
+    const rule = getRule();
+    fd.set('expiryRule', rule ? JSON.stringify(rule) : '');
     const btn = pForm.closest('.sheet').querySelector('[type=submit]');
     A.setLoading(btn, true);
     try {
@@ -385,10 +579,14 @@
   });
   $('expiringList').addEventListener('click', async (e) => {
     const q = e.target.closest('[data-quick-use]');
+    const change = e.target.closest('[data-quick-change]');
     const r = e.target.closest('[data-point]');
     if (q) {
       await openPoint(q.dataset.quickPoint);
       openUsage(state.expiries.find((y) => y.id === Number(q.dataset.quickUse)));
+    } else if (change) {
+      await openPoint(change.dataset.quickPoint);
+      openHistory(null, change.dataset.quickChange);
     } else if (r) openPoint(r.dataset.point);
   });
 

@@ -252,6 +252,12 @@
     if (e.target.closest('[data-new-card]')) openCard(null);
     if (e.target.closest('[data-new-pm]')) openPm(null);
   });
+  // Back to whichever page linked here; the href (home) covers direct visits.
+  $('backBtn').addEventListener('click', (e) => {
+    if (!document.referrer || new URL(document.referrer).origin !== location.origin || history.length < 2) return;
+    e.preventDefault();
+    history.back();
+  });
   $('addBtn').addEventListener('click', () => (state.tab === 'card' ? openCard(null) : openPm(null)));
   $('tabs').addEventListener('click', (e) => {
     const b = e.target.closest('[data-tab]');

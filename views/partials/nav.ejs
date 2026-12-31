@@ -19,6 +19,7 @@
       <a href="<%= url(t.href) %>" class="flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 <%= cur === t.key ? 'on' : '' %>"><svg class="i i-sm"><use href="#i-<%= t.icon %>"/></svg><%= t.label %></a>
     <% }) %>
     <div class="flex-1"></div>
+    <a href="<%= url('/tags') %>" class="flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 <%= cur === 'tags' ? 'on' : '' %>"><svg class="i i-sm"><use href="#i-card"/></svg>卡片</a>
     <a href="<%= url('/settings') %>" class="flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 <%= cur === 'settings' ? 'on' : '' %>"><svg class="i i-sm"><use href="#i-cog"/></svg>設定</a>
   </div>
 </nav>

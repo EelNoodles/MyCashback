@@ -5,6 +5,7 @@ const fs = require('fs');
 const { Op } = require('sequelize');
 const { sequelize, Point, PointHistory, PointExpiry, PointExpiryUsage } = require('../models');
 const E = require('../services/rewardEngine');
+const PE = require('../services/pointExpiry');
 const V = require('../utils/validate');
 
 function pickColorFromName(name) {
@@ -79,6 +80,8 @@ function pointToPublic(p, extra = {}) {
     currentBalance: Number(o.currentBalance),
     valuePerPoint: vpp,
     value: vpp != null ? round2(Number(o.currentBalance) * vpp) : null,
+    expiryRule: o.expiryRule || null,
+    expiryRuleText: PE.describeRule(o.expiryRule),
     fallbackColor: o.color || pickColorFromName(o.name || '?'),
     initials: (o.name || '?').trim().slice(0, 2).toUpperCase(),
     ...extra
@@ -136,17 +139,98 @@ async function monthFlows(userId, now = new Date()) {
   };
 }
 
+/**
+ * Everything that will expire across `points`: the user's own reminders plus,
+ * for points with an expiry rule, estimated batches (estimated: true,
+ * expiryId: null). Sorted by date; used-up batches left out.
+ */
+async function upcomingExpiries(userId, points, now = new Date()) {
+  const ruled = points.filter((p) => p.expiryRule);
+  const [reminders, histories] = await Promise.all([
+    PointExpiry.findAll({ where: { userId, status: 'active' }, order: [['expiryDate', 'ASC'], ['id', 'ASC']] }),
+    ruled.length ? PointHistory.findAll({
+      where: { pointId: { [Op.in]: ruled.map((p) => p.id) } },
+      attributes: ['pointId', 'changeType', 'delta', 'occurredAt'],
+      order: [['occurredAt', 'ASC'], ['id', 'ASC']],
+      raw: true
+    }) : []
+  ]);
+  const today = E.startOfDay(now);
+  const out = [];
+  for (const x of reminders) {
+    const remaining = expiryRemaining(x);
+    if (remaining <= 0) continue;
+    out.push({
+      estimated: false,
+      expiryId: x.id,
+      pointId: x.pointId,
+      amount: Number(x.amount),
+      usedAmount: Number(x.usedAmount),
+      remaining,
+      expiryDate: x.expiryDate,
+      daysLeft: E.daysBetween(today, E.parseDateOnly(x.expiryDate)),
+      note: x.note
+    });
+  }
+  const manual = [...out];
+  for (const p of ruled) {
+    const batches = PE.estimateBatches(
+      p.expiryRule,
+      histories.filter((h) => h.pointId === p.id),
+      manual.filter((m) => m.pointId === p.id),
+      now
+    );
+    for (const b of batches) {
+      out.push({
+        ...b,
+        estimated: true,
+        expiryId: null,
+        pointId: p.id,
+        usedAmount: 0,
+        remaining: b.amount,
+        // Set when new activity would push the date back for the whole balance.
+        extendBy: p.expiryRule.type === 'rolling' ? p.expiryRule.basis : null
+      });
+    }
+  }
+  return out.sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
+}
+
+/**
+ * What needs attention within 30 days. A point earned every day has an
+ * estimated batch per day, so its estimates are merged into at most three
+ * entries: already past, within 7 days, within 30 days. A merged entry is
+ * dated by its first batch; `lastExpiryDate` is the last one.
+ */
+function expiringSoon(upcoming) {
+  const out = [];
+  const merged = new Map();
+  for (const x of upcoming) {
+    if (x.daysLeft > 30) continue;
+    if (!x.estimated) { out.push(x); continue; }
+    const key = `${x.pointId}:${x.daysLeft < 0 ? 'past' : (x.daysLeft <= 7 ? 'week' : 'month')}`;
+    const m = merged.get(key);
+    if (m) {
+      m.amount = m.remaining = round2(m.amount + x.amount);
+      m.lastExpiryDate = x.expiryDate;
+    } else {
+      const entry = { ...x, lastExpiryDate: x.expiryDate };
+      merged.set(key, entry);
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
 exports.monthFlows = monthFlows;
+exports.expiringSoon = expiringSoon;
+exports.upcomingExpiries = upcomingExpiries;
 exports.pointToPublic = pointToPublic;
 
 // GET /api/points
 exports.list = V.ah(async (req, res) => {
-  const [points, expiries, flows] = await Promise.all([
-    Point.findAll({ where: { userId: req.user.id }, order: [['createdAt', 'DESC']] }),
-    PointExpiry.findAll({ where: { userId: req.user.id, status: 'active' }, order: [['expiryDate', 'ASC']] }),
-    monthFlows(req.user.id)
-  ]);
-  const today = E.startOfDay(new Date());
+  const points = await Point.findAll({ where: { userId: req.user.id }, order: [['createdAt', 'DESC']] });
+  const [expiries, flows] = await Promise.all([upcomingExpiries(req.user.id, points), monthFlows(req.user.id)]);
   res.json(points.map((p) => {
     const next = expiries.find((x) => x.pointId === p.id);
     const f = flows.byPoint.get(p.id) || { earned: 0, spent: 0, adjusted: 0 };
@@ -155,12 +239,13 @@ exports.list = V.ah(async (req, res) => {
       monthSpent: round2(f.spent),
       monthNet: round2(f.earned - f.spent + f.adjusted),
       nextExpiry: next ? {
-        id: next.id,
-        amount: Number(next.amount),
-        usedAmount: Number(next.usedAmount),
-        remaining: expiryRemaining(next),
+        id: next.expiryId,
+        estimated: next.estimated,
+        amount: next.amount,
+        usedAmount: next.usedAmount,
+        remaining: next.remaining,
         expiryDate: next.expiryDate,
-        daysLeft: E.daysBetween(today, E.parseDateOnly(next.expiryDate))
+        daysLeft: next.daysLeft
       } : null
     });
   }));
@@ -171,37 +256,34 @@ exports.summary = V.ah(async (req, res) => {
   const userId = req.user.id;
   const now = new Date();
   const today = E.startOfDay(now);
-  const [points, expiries, flows] = await Promise.all([
-    Point.findAll({ where: { userId } }),
-    PointExpiry.findAll({
-      where: { userId, status: 'active', expiryDate: { [Op.lte]: E.formatDateOnly(E.addDays(today, 30)) } },
-      include: [{ model: Point, as: 'point', attributes: ['id', 'name', 'imageUrl'] }],
-      order: [['expiryDate', 'ASC'], ['id', 'ASC']]
-    }),
-    monthFlows(userId, now)
-  ]);
+  const points = await Point.findAll({ where: { userId } });
+  const [expiries, flows] = await Promise.all([upcomingExpiries(userId, points, now), monthFlows(userId, now)]);
+  const byId = new Map(points.map((p) => [p.id, p]));
 
   const valued = points.filter((p) => p.valuePerPoint != null);
   const expiring = { within7: 0, within30: 0, overdue: 0, items: [] };
-  for (const x of expiries) {
-    const remaining = expiryRemaining(x);
-    if (remaining <= 0) continue;
-    const daysLeft = E.daysBetween(today, E.parseDateOnly(x.expiryDate));
+  for (const x of expiringSoon(expiries)) {
+    const { remaining, daysLeft } = x;
+    const point = byId.get(x.pointId);
+    if (!point) continue;
     if (daysLeft < 0) expiring.overdue += remaining;
     else {
       expiring.within30 += remaining;
       if (daysLeft <= 7) expiring.within7 += remaining;
     }
     expiring.items.push({
-      expiryId: x.id,
+      expiryId: x.expiryId,
+      estimated: x.estimated,
       pointId: x.pointId,
-      pointName: x.point ? x.point.name : null,
-      imageUrl: x.point ? x.point.imageUrl : null,
-      amount: Number(x.amount),
-      usedAmount: Number(x.usedAmount),
+      pointName: point.name,
+      imageUrl: point.imageUrl,
+      amount: x.amount,
+      usedAmount: x.usedAmount,
       remaining,
       expiryDate: x.expiryDate,
-      daysLeft
+      lastExpiryDate: x.lastExpiryDate || x.expiryDate,
+      daysLeft,
+      extendBy: x.extendBy || null
     });
   }
   expiring.within7 = round2(expiring.within7);
@@ -223,6 +305,77 @@ exports.summary = V.ah(async (req, res) => {
   });
 });
 
+// GET /api/points/expiry-preview?rule=<JSON> — validates a rule and explains it
+exports.previewExpiryRule = V.ah(async (req, res) => {
+  const rule = PE.parseRule(req.query.rule);
+  res.json({ rule, text: PE.describeRule(rule), ifEarnedToday: rule ? PE.expiryDateFor(rule, new Date()) : null });
+});
+
+const TREND_DAYS = { '30d': 30, '90d': 90, '1y': 365, all: null };
+
+// GET /api/points/trend?range=30d|90d|1y|all&pointId=
+// End-of-day balances: daily up to ~3 months, weekly up to ~2 years, then
+// every 30 days. Starts at the first record when that is inside the range.
+exports.trend = V.ah(async (req, res) => {
+  const range = req.query.range || '90d';
+  if (!Object.prototype.hasOwnProperty.call(TREND_DAYS, range)) throw V.httpError(400, 'INVALID_RANGE', 'range 必須是 30d / 90d / 1y / all');
+  const points = req.query.pointId
+    ? [await ownedPoint(req.user.id, req.query.pointId)]
+    : await Point.findAll({ where: { userId: req.user.id } });
+  const today = E.startOfDay(new Date());
+  const rows = points.length ? await PointHistory.findAll({
+    where: { pointId: { [Op.in]: points.map((p) => p.id) }, occurredAt: { [Op.lt]: E.addDays(today, 1) } },
+    attributes: ['pointId', 'changeType', 'balanceAfter', 'occurredAt'],
+    order: [['occurredAt', 'ASC'], ['id', 'ASC']],
+    raw: true
+  }) : [];
+  if (!rows.length) return res.json({ range, stepDays: 1, from: null, to: null, change: 0, items: [] });
+
+  const first = E.startOfDay(rows[0].occurredAt);
+  const start = TREND_DAYS[range] == null ? first : E.addDays(today, -TREND_DAYS[range]);
+  const from = start < first ? first : start;
+  const total = E.daysBetween(from, today);
+  const stepDays = total <= 92 ? 1 : (total <= 740 ? 7 : 30);
+  const dates = [];
+  for (let d = today; d > from; d = E.addDays(d, -stepDays)) dates.push(d);
+  dates.push(from);
+  dates.reverse();
+
+  const vpp = new Map(points.filter((p) => p.valuePerPoint != null).map((p) => [p.id, Number(p.valuePerPoint)]));
+  const balances = new Map();
+  // Adding a point to the app isn't a gain: in the combined view a point that
+  // starts with a stated balance counts at that level before its first record,
+  // instead of making the total jump from zero.
+  if (!req.query.pointId) {
+    const seen = new Set();
+    for (const r of rows) {
+      if (seen.has(r.pointId)) continue;
+      seen.add(r.pointId);
+      if (r.changeType === 'set') balances.set(r.pointId, Number(r.balanceAfter));
+    }
+  }
+  let i = 0;
+  const items = dates.map((d) => {
+    const end = E.addDays(d, 1);
+    for (; i < rows.length && new Date(rows[i].occurredAt) < end; i++) balances.set(rows[i].pointId, Number(rows[i].balanceAfter));
+    let balance = 0;
+    let value = 0;
+    for (const [id, b] of balances) {
+      balance += b;
+      value += b * (vpp.get(id) || 0);
+    }
+    return { date: E.formatDateOnly(d), balance: round2(balance), value: vpp.size ? round2(value) : null };
+  });
+  res.json({
+    range,
+    stepDays,
+    from: items[0].date,
+    to: items[items.length - 1].date,
+    change: round2(items[items.length - 1].balance - items[0].balance),
+    items
+  });
+});
+
 // GET /api/points/:id
 exports.get = V.ah(async (req, res) => {
   res.json(pointToPublic(await ownedPoint(req.user.id, req.params.id)));
@@ -235,6 +388,7 @@ exports.create = V.ah(async (req, res) => {
   if (!name) throw V.httpError(400, 'NAME_REQUIRED', '請輸入點數名稱');
   const initial = V.numberOrNull(b.currentBalance, 'currentBalance', { min: 0, max: 1e12 }) || 0;
   const valuePerPoint = V.numberOrNull(b.valuePerPoint, 'valuePerPoint', { min: 0, max: 1e6 });
+  const expiryRule = PE.parseRule(b.expiryRule);
   const imageUrl = req.file ? `/uploads/${req.file.filename}` : null;
 
   const point = await sequelize.transaction(async (t) => {
@@ -245,6 +399,7 @@ exports.create = V.ah(async (req, res) => {
       imageUrl,
       color: pickColorFromName(name),
       valuePerPoint,
+      expiryRule,
       note: V.trimOrNull(b.note, 5000),
       currentBalance: initial
     }, { transaction: t });
@@ -276,6 +431,7 @@ exports.update = V.ah(async (req, res) => {
   if (V.has(b, 'issuer')) point.issuer = V.trimOrNull(b.issuer, 120);
   if (V.has(b, 'note')) point.note = V.trimOrNull(b.note, 5000);
   if (V.has(b, 'valuePerPoint')) point.valuePerPoint = V.numberOrNull(b.valuePerPoint, 'valuePerPoint', { min: 0, max: 1e6 });
+  if (V.has(b, 'expiryRule')) point.expiryRule = PE.parseRule(b.expiryRule);
   if (req.file) {
     removeUpload(point.imageUrl);
     point.imageUrl = `/uploads/${req.file.filename}`;
@@ -503,6 +659,19 @@ exports.listExpiries = V.ah(async (req, res) => {
   const point = await ownedPoint(req.user.id, req.params.id);
   const rows = await PointExpiry.findAll({ where: { pointId: point.id }, include: [usagesInclude()], order: [['expiryDate', 'ASC']] });
   res.json(rows.map((r) => expiryToPublic(r)));
+});
+
+// GET /api/points/:id/expiry-estimates — batches the point's rule predicts
+exports.listEstimates = V.ah(async (req, res) => {
+  const point = await ownedPoint(req.user.id, req.params.id);
+  const all = await upcomingExpiries(req.user.id, [point]);
+  res.json({
+    rule: point.expiryRule,
+    text: PE.describeRule(point.expiryRule),
+    items: all.filter((x) => x.estimated).map(({ expiryDate, amount, daysLeft, earnedFrom, earnedTo, approximate, extendBy }) => (
+      { expiryDate, amount, daysLeft, earnedFrom, earnedTo, approximate, extendBy }
+    ))
+  });
 });
 
 exports.addExpiry = V.ah(async (req, res) => {

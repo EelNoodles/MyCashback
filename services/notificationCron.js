@@ -10,7 +10,7 @@ const logger = require('../config/logger');
  * Daily reminder push (21:00 in APP_TIMEZONE). For every user with a
  * registered device, builds the same attention list the dashboard shows and
  * sends the actionable items:
- *   - points expiring within 7 days
+ *   - points expiring within 7 days (for rule-based estimates also 30 days ahead)
  *   - campaigns ending within 3 days that still have reward left to earn
  *   - cycles resetting tomorrow with reward left in this cycle
  *   - campaigns that require registration but aren't registered yet
@@ -21,7 +21,16 @@ const fmt = (n) => Number(n || 0).toLocaleString('zh-TW', { maximumFractionDigit
 function lineFor(a) {
   switch (a.type) {
     case 'point_expiring':
-      return a.daysLeft <= 7 ? `⏰ ${a.title} ${fmt(a.remaining ?? a.amount)} 點${a.daysLeft <= 0 ? '今天' : ` ${a.daysLeft} 天後`}到期` : null;
+      if (a.estimated) {
+        // Estimates: an early heads-up at 30 days, then daily in the last week.
+        // Past ones stay on the dashboard only (nothing left to save).
+        if (a.daysLeft < 0 || (a.daysLeft > 7 && a.daysLeft !== 30)) return null;
+        const extend = a.extendBy ? `，再${a.extendBy === 'any' ? '獲得或使用' : '獲得'}一次可延長` : '';
+        return `⏰ ${a.title} 約 ${fmt(a.remaining)} 點${a.daysLeft === 0 ? '今天' : ` ${a.daysLeft} 天後`}可能到期${extend}`;
+      }
+      if (a.daysLeft > 7) return null;
+      if (a.daysLeft < 0) return `⏰ ${a.title} ${fmt(a.remaining ?? a.amount)} 點已過期`;
+      return `⏰ ${a.title} ${fmt(a.remaining ?? a.amount)} 點${a.daysLeft === 0 ? '今天' : ` ${a.daysLeft} 天後`}到期`;
     case 'event_ending':
       return a.daysLeft <= 3 ? `🏁 ${a.title} 剩 ${a.daysLeft} 天${a.remainingReward > 0 ? `，還可拿 ${fmt(a.remainingReward)}` : ''}` : null;
     case 'cycle_ending':
@@ -97,4 +106,4 @@ function startNotificationCron() {
   logger.info(`[Cron] daily digest scheduled at 21:00 ${process.env.TZ || 'Asia/Taipei'}`);
 }
 
-module.exports = { startNotificationCron, startExpiryNotificationCron: startNotificationCron, buildMessage, runOnce };
+module.exports = { lineFor, startNotificationCron, startExpiryNotificationCron: startNotificationCron, buildMessage, runOnce };

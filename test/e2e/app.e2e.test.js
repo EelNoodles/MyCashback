@@ -220,6 +220,61 @@ test('points: summary, and using part of an expiring batch from 需盡快使用'
   await page.context().close();
 });
 
+test('points: preset expiry rule, estimated batches and the trend chart', async (t) => {
+  const page = await phone(t);
+  if (!page) return;
+  await page.goto(BASE + '/points', { waitUntil: 'networkidle' });
+  await page.click('#newPointBtn');
+  await page.fill('#pointForm [name=name]', 'OPENPOINT');
+  await page.click('#ruleSuggest');
+  assert.equal(await page.inputValue('#ruleType'), 'yearly');
+  await page.locator('#rulePreview', { hasText: '/12/31 到期' }).waitFor();
+  await page.selectOption('#ruleType', 'after');
+  await page.fill('#ruleValue', '30');
+  await page.locator('#rulePreview', { hasText: '獲得後 30 天到期' }).waitFor();
+  await page.click('#pointFormSheet [type=submit]');
+  const row = page.locator('#pointList [data-point]', { hasText: 'OPENPOINT' });
+  await row.waitFor();
+  const id = await row.getAttribute('data-point');
+  for (const [amount, daysAgo] of [[300, 26], [120, 2]]) {
+    await page.request.post(`${BASE}/api/points/${id}/histories`, { data: { changeType: 'earn', amount, occurredAt: new Date(Date.now() - daysAgo * 86400000).toISOString() } });
+  }
+  await page.goto(BASE + '/points', { waitUntil: 'networkidle' });
+  const soon = page.locator('#expiringList .row', { hasText: 'OPENPOINT' });
+  assert.match(await soon.first().textContent(), /估算.*300.*約 4 天後到期/s);
+
+  await page.selectOption('#trendPoint', id);
+  await page.locator('#trendChart svg [data-line]').waitFor();
+  await page.waitForFunction(() => document.querySelector('#trendChart').textContent.includes('420 點'));
+  await page.locator('#trendChart svg').hover();
+  await page.waitForFunction(() => /300 點/.test(document.querySelector('#trendChart').firstChild.textContent));
+
+  await row.click();
+  await page.locator('#pdExpiries', { hasText: '約 300 點' }).waitFor();
+  await page.locator('#pdTrend svg').waitFor();
+  await page.locator('#pdExpiries [data-est-confirm]').first().click();
+  assert.equal(await page.inputValue('#expiryForm [name=amount]'), '300');
+  await page.click('#expirySheet [type=submit]');
+  await page.locator('#pdExpiries [data-use-expiry]').waitFor();
+  assert.equal(await page.locator('#pdExpiries', { hasText: '約 300 點' }).count(), 0, 'confirmed batch is no longer estimated');
+  assert.deepEqual(page.errors, []);
+  await page.request.delete(`${BASE}/api/points/${id}`);
+  await page.context().close();
+});
+
+test('cards are one tap away from every main page, and back returns there', async (t) => {
+  const page = await phone(t);
+  if (!page) return;
+  for (const p of ['/', '/cashback', '/recommend', '/transactions', '/points']) {
+    await page.goto(BASE + p, { waitUntil: 'networkidle' });
+    await page.click('.appbar a[href$="/tags"]');
+    await page.waitForURL('**/tags');
+    await page.click('#backBtn');
+    await page.waitForURL(BASE + p);
+  }
+  await page.context().close();
+});
+
 test('cards: tiles stay intact, copy the full number, search and edit', async (t) => {
   const page = await phone(t);
   if (!page) return;

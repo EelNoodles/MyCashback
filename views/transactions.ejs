@@ -6,6 +6,7 @@
   <header class="appbar">
     <div class="appbar-inner">
       <h1 class="appbar-title">交易紀錄</h1>
+      <%- include('partials/cards-link') %>
       <a href="<%= url('/transactions/map') %>" class="icon-btn" aria-label="消費地圖" title="消費地圖"><svg class="i"><use href="#i-map"/></svg></a>
       <button type="button" class="icon-btn icon-btn-primary hidden md:grid" id="newTxnBtnTop" aria-label="新增交易"><svg class="i"><use href="#i-plus"/></svg></button>
     </div>
