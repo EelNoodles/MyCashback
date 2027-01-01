@@ -35,7 +35,8 @@ module.exports = (sequelize, DataTypes) => {
       allowNull: false,
       comment: '入帳日期'
     },
-    note: { type: DataTypes.STRING(500), allowNull: true }
+    note: { type: DataTypes.STRING(500), allowNull: true },
+    pointHistoryId: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true, comment: '同時記進點數時，對應的 point_histories.id' }
   }, {
     tableName: 'reward_receipts',
     indexes: [

@@ -11,9 +11,11 @@ const perkCtrl = require('../controllers/perkController');
 const router = express.Router();
 
 router.use(apiKeyAuth);
+router.get('/card-transactions/:externalRef', apiKeyAuth.requireScope('read'), ctrl.ingestGet);
+
+router.use(apiKeyAuth.requireScope('full'));
 router.post('/card-transactions', ctrl.ingest);
 router.post('/card-transactions/batch', ctrl.ingestBatch);
-router.get('/card-transactions/:externalRef', ctrl.ingestGet);
 router.put('/card-transactions/:externalRef', ctrl.ingestUpdate);
 router.delete('/card-transactions/:externalRef', ctrl.ingestDelete);
 router.post('/perks', perkCtrl.importPerks);

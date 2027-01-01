@@ -31,13 +31,27 @@
   });
   pushStatus();
 
+  // ─── Addresses for other tools ───
+  const origin = `${location.origin}${A.url('')}`.replace(/\/$/, '');
+  $('listsUrl').textContent = `${origin}/api/external/lists`;
+  $('listsCurl').textContent = `curl -H "X-API-Key: 你的金鑰" ${origin}/api/external/lists`;
+  $('mcpUrl').textContent = `${origin}/mcp`;
+  $('mcpHeader').textContent = 'X-API-Key';
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-copy]');
+    if (!b) return;
+    try { await navigator.clipboard.writeText($(b.dataset.copy).textContent); A.toast('已複製'); } catch (_) { A.toast('請長按文字手動複製', { type: 'error' }); }
+  });
+
   // ─── API keys ───
+  const SCOPE = { full: '完整', read: '唯讀', lists: '只有清單' };
   async function loadApiKeys() {
     try {
       const keys = await A.get('/transactions/api-keys');
       $('apiKeys').innerHTML = keys.length ? `<div class="list rounded-xl border border-slate-100 dark:border-slate-800">${keys.map((k) => `
         <div class="row ${k.isActive ? '' : 'opacity-60'}">
-          <span class="min-w-0 flex-1"><span class="block truncate font-semibold">${esc(k.name)}${k.isActive ? '' : '（停用）'}</span><span class="block font-mono text-[12px] muted">${esc(k.keyMask)}・${k.lastUsedAt ? `最後使用 ${F.datetime(k.lastUsedAt)}` : '尚未使用'}</span></span>
+          <span class="min-w-0 flex-1"><span class="block truncate font-semibold">${esc(k.name)}${k.isActive ? '' : '（停用）'}</span><span class="block truncate font-mono text-[12px] muted">${esc(k.keyMask)}</span><span class="block text-[12px] muted">${k.lastUsedAt ? `最後使用 ${F.datetime(k.lastUsedAt)}` : '尚未使用'}</span></span>
+          <select class="select !min-h-[36px] !w-[6.5rem] !py-1 text-[13px]" data-key-scope="${k.id}" aria-label="${esc(k.name)}的權限">${Object.entries(SCOPE).map(([v, t]) => `<option value="${v}" ${v === k.scope ? 'selected' : ''}>${t}</option>`).join('')}</select>
           <button type="button" class="btn btn-ghost btn-xs" data-key-toggle="${k.id}" data-active="${k.isActive}">${k.isActive ? '停用' : '啟用'}</button>
           <button type="button" class="icon-btn !h-8 !w-8 text-rose-600" data-key-del="${k.id}" aria-label="刪除">${icon('trash', 'i-sm')}</button>
         </div>`).join('')}</div>` : '<div class="text-sm muted">尚未建立金鑰</div>';
@@ -48,7 +62,7 @@
     const btn = e.target.querySelector('button');
     A.setLoading(btn, true);
     try {
-      const k = await A.send('POST', '/transactions/api-keys', { name: e.target.name.value });
+      const k = await A.send('POST', '/transactions/api-keys', { name: e.target.name.value, scope: e.target.scope.value });
       e.target.reset();
       $('newTokenValue').textContent = k.token;
       $('newToken').hidden = false;
@@ -68,6 +82,12 @@
         loadApiKeys();
       }
     } catch (err) { A.toast(err.message, { type: 'error' }); }
+  });
+
+  $('apiKeys').addEventListener('change', async (e) => {
+    const s = e.target.closest('[data-key-scope]');
+    if (!s) return;
+    try { await A.send('PUT', `/transactions/api-keys/${s.dataset.keyScope}`, { scope: s.value }); A.toast(`已改為「${SCOPE[s.value]}」`); } catch (err) { A.toast(err.message, { type: 'error' }); loadApiKeys(); }
   });
 
   // ─── AI keys ───

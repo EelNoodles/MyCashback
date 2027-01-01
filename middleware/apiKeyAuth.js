@@ -10,12 +10,29 @@ const logger = require('../config/logger');
  * of the Firebase session cookie used by browser pages.
  *
  * Accepts `Authorization: Bearer <token>` or `X-API-Key: <token>`.
+ * A key's scope (see SCOPES) says what it may do; routes ask for the least
+ * they need with requireScope().
  * Each key is limited to API_RATE_LIMIT requests per minute (default 300).
  */
 
 const WINDOW_MS = 60 * 1000;
 const LIMIT = parseInt(process.env.API_RATE_LIMIT, 10) || 300;
 const buckets = new Map(); // keyHash -> { start, count }
+
+/** Each scope includes the ones before it. */
+const SCOPES = ['lists', 'read', 'full'];
+const allows = (key, scope) => SCOPES.indexOf(key.scope) >= SCOPES.indexOf(scope);
+const SCOPE_TEXT = { read: '這把金鑰只能讀取卡片與支付方式清單，請改用「唯讀」或「完整」金鑰', full: '這把金鑰只能讀取，回報資料請改用「完整」金鑰' };
+
+const requireScope = (scope) => (req, res, next) => (allows(req.apiKey, scope)
+  ? next()
+  : res.status(403).json({ error: 'INSUFFICIENT_SCOPE', message: SCOPE_TEXT[scope] }));
+
+/** The key a request carries, or ''. */
+function tokenOf(req) {
+  const m = /^Bearer\s+(.+)$/i.exec((req.get('authorization') || '').trim());
+  return (m ? m[1] : req.get('x-api-key') || '').trim();
+}
 
 function rateLimited(hash, res) {
   const now = Date.now();
@@ -36,9 +53,7 @@ function rateLimited(hash, res) {
 }
 
 async function apiKeyAuth(req, res, next) {
-  const header = req.get('authorization') || '';
-  const m = /^Bearer\s+(.+)$/i.exec(header.trim());
-  const token = (m ? m[1] : req.get('x-api-key') || '').trim();
+  const token = tokenOf(req);
 
   if (!token) {
     return res.status(401).json({
@@ -71,4 +86,4 @@ async function apiKeyAuth(req, res, next) {
 
 apiKeyAuth._resetRateLimits = () => buckets.clear();
 
-module.exports = apiKeyAuth;
+module.exports = Object.assign(apiKeyAuth, { SCOPES, allows, requireScope, tokenOf });

@@ -60,6 +60,18 @@
       sub: a.count > 1 ? a.slots.flatMap((s) => s.titles).join('、') : '開放前先登入、綁好卡',
       href: A.url('/perks')
     }),
+    card_due: (a) => ({
+      tone: a.daysLeft <= 3 ? 'rose' : 'amber', icon: 'card',
+      title: `${a.title}・${a.daysLeft === 0 ? '今天' : (a.daysLeft === 1 ? '明天' : `${a.daysLeft} 天後`)}繳款截止`,
+      sub: `${F.date(a.dueDate, { weekday: true })}${a.amount > 0 ? `・這期刷了 ${F.money(a.amount, { decimals: 0 })}` : ''}`,
+      href: A.url('/tags?tab=review')
+    }),
+    fee_waiver: (a) => ({
+      tone: a.daysLeft <= 14 ? 'rose' : 'amber', icon: 'wallet',
+      title: `${a.title}・再刷${a.remainingAmount != null ? ` ${F.money(a.remainingAmount, { decimals: 0 })}` : ''}${a.remainingAmount != null && a.remainingCount != null ? '或' : ''}${a.remainingCount != null ? ` ${a.remainingCount} 筆` : ''} 免年費`,
+      sub: `剩 ${a.daysLeft} 天，沒達到要付 ${F.money(a.fee, { decimals: 0 })}`,
+      href: A.url('/tags?tab=review')
+    }),
     perk_unused: (a) => ({
       tone: a.daysLeft <= 3 ? 'rose' : 'amber', icon: 'ticket',
       title: `${a.title}・${a.daysLeft === 0 ? '今天' : `${a.daysLeft} 天內`}要用完`,

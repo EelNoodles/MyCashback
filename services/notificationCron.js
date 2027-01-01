@@ -17,6 +17,7 @@ const P = require('./perkService');
  *   - cycles resetting tomorrow with reward left in this cycle
  *   - campaigns that require registration but aren't registered yet
  *   - card perks opening for registration tomorrow, and claimed ones about to lapse
+ *   - card bills due in 3 days or tomorrow, and annual fees about to miss their waiver
  * Perk openings also get their own push a few minutes ahead (runPerkReminders).
  */
 
@@ -47,6 +48,12 @@ function lineFor(a) {
       const more = a.count > 1 ? `等 ${a.count} 項權益` : '';
       return `🎯 明天 ${hhmm(a.openAt)}${a.slots.length > 1 ? ' 起' : ''}開搶：${a.title}${more}`;
     }
+    case 'card_due':
+      if (a.daysLeft !== 1 && a.daysLeft !== 3) return null;
+      return `💳 ${a.title} ${a.daysLeft === 1 ? '明天' : '3 天後'}繳款截止${a.amount > 0 ? `，這期刷了 ${fmt(a.amount)} 元` : ''}`;
+    case 'fee_waiver':
+      if (![60, 30, 14, 7, 3, 1].includes(a.daysLeft)) return null;
+      return `🧾 ${a.title} ${a.daysLeft} 天內再刷${a.remainingAmount != null ? ` ${fmt(a.remainingAmount)} 元` : ''}${a.remainingAmount != null && a.remainingCount != null ? '或' : ''}${a.remainingCount != null ? ` ${a.remainingCount} 筆` : ''}可免年費 ${fmt(a.fee)} 元`;
     case 'perk_unused':
       return a.daysLeft <= 3 ? `🎟️ ${a.title} ${a.daysLeft === 0 ? '今天' : `${a.daysLeft} 天內`}要用完` : null;
     default:
@@ -123,9 +130,10 @@ async function runOnce() {
 
 /** Perk openings whose own lead time has started and that weren't announced yet. */
 async function duePerkReminders(userId, now) {
-  const rows = await CardPerk.findAll({ where: { userId, remind: true, openRule: { [Op.ne]: null } }, attributes: ['id', 'remindMinutes', 'lastRemindedFor'], raw: true });
+  const where = { remind: true, openRule: { [Op.ne]: null } };
+  const rows = await CardPerk.findAll({ where: { userId, ...where }, attributes: ['id', 'remindMinutes', 'lastRemindedFor'], raw: true });
   if (!rows.length) return [];
-  const perks = await P.loadPerks(userId, { now, where: { id: rows.map((r) => r.id) } });
+  const perks = await P.loadPerks(userId, { now, where });
   const groups = new Map();
   for (const perk of perks) {
     const row = rows.find((r) => r.id === perk.id);

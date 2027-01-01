@@ -76,7 +76,9 @@ async function seed(call, user = 'demo') {
     [gogo.id, jko.id, 650, '麥當勞', 1], [gogo.id, jko.id, 1820, '屈臣氏', 6], [cube.id, pxpay.id, 128, '7-ELEVEN 敦化', 2],
     [richart.id, null, 1200, '水電', 7], [pi.id, null, 350, '星巴克', 0], [cube.id, null, 15800, '機票', 35],
     [visaInf.id, null, 8200, '保險', 3], [visaInf.id, null, 6400, '旅館', 33],
-    [dawho.id, linepay.id, 2680, 'Uniqlo_Online_Store_Order#20261115-0012345678', 1]
+    [dawho.id, linepay.id, 2680, 'Uniqlo_Online_Store_Order#20261115-0012345678', 1],
+    // Shops visited often, paid with a card that isn't the best one there.
+    [cube.id, null, 640, '全聯 信義店', 12], [cube.id, null, 720, '全聯 大安店', 19], [cube.id, null, 135, '7-ELEVEN 敦化', 16], [cube.id, null, 90, '7-ELEVEN 信義', 23]
   ];
   for (const [cardId, paymentMethodId, amount, note, daysAgo] of txns) {
     await post('/api/transactions', { cardId, paymentMethodId, amount, note, transactionAt: at(daysAgo, 9 + (amount % 10)), latitude: 25.03 + amount / 1e6, longitude: 121.56 });
@@ -91,6 +93,16 @@ async function seed(call, user = 'demo') {
 
   await post(`/api/cashback/${ev1.id}/receipts`, { periodStart: day(-40), periodEnd: day(-10), receivedAmount: 280, receivedDate: day(-3), note: '帳單回饋' });
   await post(`/api/cashback/${ev2.id}/receipts`, { periodStart: day(-60), periodEnd: day(-1), receivedAmount: 70, receivedDate: day(-1) });
+
+  // What the cards cost: a bill due in two days and a fee waiver within reach.
+  const put = async (url, body) => { const r = await call('PUT', url, { ...o, body }); if (r.status >= 300) throw new Error(`${url} ${r.status} ${r.text}`); };
+  const dayOfMonth = (n) => E.addDays(E.startOfDay(new Date()), n).getDate();
+  await put(`/api/tags/cards/${pi.id}`, { statementDay: dayOfMonth(-13), dueDay: dayOfMonth(2), annualFee: 3000, feeMonth: E.addDays(E.startOfDay(new Date()), 45).getMonth() + 1, feeWaiveAmount: 20000 });
+  await put(`/api/tags/cards/${cube.id}`, { annualFee: 1800, feeWaiveNote: '使用電子帳單' });
+  await put(`/api/tags/cards/${dawho.id}`, { annualFee: 3000, feeWaiveCount: 12 });
+  await put(`/api/cashback/${ev2.id}`, { pointId: lp.id });
+  const old = await post('/api/tags/cards', { name: '悠遊聯名卡（舊）', kind: 'credit', issuer: '某銀行', note: '2026 年剪卡' });
+  await put(`/api/tags/cards/${old.id}`, { archived: true });
 
   return { pi, cube, gogo, linepay, jko, pxpay, ev1, ev2 };
 }

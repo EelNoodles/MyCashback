@@ -651,6 +651,42 @@ function transactionReward(event, cycleTxns, txn, win = null) {
   };
 }
 
+/**
+ * transactionReward for every purchase of a cycle at once, in one pass.
+ * `cycleTxns` must already be restricted to the event's cycle (baseMatches).
+ * Returns Map(transaction id → reward).
+ */
+function attributeCycle(event, cycleTxns) {
+  const r = rewardRules(event);
+  const gated = r.scope === 'cycleTotal' && r.minCents > 0n;
+  const out = new Map();
+  let used = 0n;
+  let raw = 0n;
+  let soFar = 0n;
+  for (const t of cycleTxns.slice().sort((a, b) => (txnBefore(a, b) ? -1 : 1))) {
+    if (disqualifyReason(event, t)) { out.set(t.id, 0); continue; }
+    const cents = toCents(t.amount);
+    used += cents;
+    if (r.pctMilli > 0n) {
+      raw = r.calcMode === 'perTransaction'
+        ? raw + percentRewardMicro(cents, r.pctMilli, r.precision, r.rounding)
+        : percentRewardMicro(used, r.pctMilli, r.precision, r.rounding);
+    } else if (r.fixedMicro > 0n) raw = gated ? r.fixedMicro : raw + r.fixedMicro;
+    let total = gated && used < r.minCents ? 0n : raw;
+    if (r.capMicro != null && total > r.capMicro) total = r.capMicro;
+    out.set(t.id, microToNumber(total > soFar ? total - soFar : 0n));
+    soFar = total;
+  }
+  return out;
+}
+
+/** What one unit of a campaign's reward is worth in NT$: the linked point's value, else 1. */
+function unitValue(event) {
+  const v = event.point ? event.point.valuePerPoint : null;
+  return v == null ? 1 : Number(v);
+}
+const round2 = (n) => Math.round(n * 100) / 100;
+
 function formatRewardNumber(n) {
   return Number(n).toLocaleString('zh-TW', { maximumFractionDigits: 6 });
 }
@@ -742,10 +778,13 @@ function summarizeTransactionReward(items) {
  * applies to, by the *additional* reward a purchase of `amount` at
  * `merchant` would earn right now — taking each campaign's current-cycle
  * spend, cap, minimum spend and merchant rules into account. Campaigns that
- * apply to the same combination stack.
+ * apply to the same combination stack. Ranking goes by NT$ value, so points
+ * count for what they are worth (unitValue).
  *
- *   events : campaigns with { cards:[{id,name}], paymentMethods:[{id,name}] }
+ *   events : campaigns with { cards:[{id,name}], paymentMethods:[{id,name}], point }
  *   txns   : the user's transactions covering the campaigns' current cycles
+ * Cards and payment methods with `archivedAt` still count towards shared
+ * caps but are never suggested.
  */
 function recommend({ events, txns, amount, merchant = '', at = new Date(), cardId = null, paymentMethodId, limit = 10 }) {
   const amountCents = toCents(amount);
@@ -763,7 +802,9 @@ function recommend({ events, txns, amount, merchant = '', at = new Date(), cardI
     if (pmOptions.length && ev.matchUnspecifiedPayment) options.push(null);
     for (const cid of idList(ev.cards)) {
       if (cardId != null && Number(cardId) !== cid) continue;
+      if (cardById.get(cid).archivedAt) continue;
       for (const pid of options) {
+        if (pid != null && pmById.get(pid).archivedAt) continue;
         if (paymentMethodId !== undefined) {
           const want = paymentMethodId === null || paymentMethodId === 'none' || paymentMethodId === '' ? null : Number(paymentMethodId);
           if (want !== pid) continue;
@@ -776,6 +817,7 @@ function recommend({ events, txns, amount, merchant = '', at = new Date(), cardI
 
   const windows = new Map(active.map((ev) => [ev.id, cycleWindowAt(ev, when)]));
   const cycleTxns = new Map(active.map((ev) => [ev.id, txns.filter((t) => baseMatches(ev, t, windows.get(ev.id)))]));
+  const befores = new Map(active.map((ev) => [ev.id, evaluateCycle(ev, cycleTxns.get(ev.id), windows.get(ev.id))]));
 
   const options = [];
   for (const combo of combos.values()) {
@@ -792,6 +834,7 @@ function recommend({ events, txns, amount, merchant = '', at = new Date(), cardI
     const contributions = [];
     const missed = [];
     let totalMicro = 0n;
+    let totalValue = 0;
     for (const ev of active) {
       if (!baseMatches(ev, sim, windows.get(ev.id))) continue;
       const why = disqualifyReason(ev, sim);
@@ -799,15 +842,19 @@ function recommend({ events, txns, amount, merchant = '', at = new Date(), cardI
         missed.push({ eventId: ev.id, title: ev.title, reason: why.reason, keyword: why.keyword || null, minimumSpend: ev.minimumSpend != null ? Number(ev.minimumSpend) : null });
         continue;
       }
-      const before = evaluateCycle(ev, cycleTxns.get(ev.id), windows.get(ev.id));
+      const before = befores.get(ev.id);
       const after = evaluateCycle(ev, cycleTxns.get(ev.id).concat([sim]), windows.get(ev.id));
       const marginalMicro = toScaled(after.estimatedReward || 0, 6) - toScaled(before.estimatedReward || 0, 6);
       totalMicro += marginalMicro;
+      const value = round2(microToNumber(marginalMicro) * unitValue(ev));
+      totalValue += value;
       contributions.push({
         eventId: ev.id,
         title: ev.title,
         rewardType: ev.rewardType || 'cash',
         reward: microToNumber(marginalMicro),
+        value,
+        point: ev.point ? { id: ev.point.id, name: ev.point.name } : null,
         cashbackPercent: ev.cashbackPercent != null ? Number(ev.cashbackPercent) : null,
         cashbackFixed: ev.cashbackFixed != null ? Number(ev.cashbackFixed) : null,
         capBefore: before.capReached,
@@ -829,13 +876,14 @@ function recommend({ events, txns, amount, merchant = '', at = new Date(), cardI
       paymentMethodId: combo.paymentMethodId,
       paymentMethod: pm ? { id: pm.id, name: pm.name, imageUrl: pm.imageUrl || null } : null,
       totalReward: total,
-      effectiveRate: amountCents > 0n ? Math.round((total / centsToNumber(amountCents)) * 10000) / 100 : 0,
-      contributions: contributions.sort((a, b) => b.reward - a.reward),
+      totalValue: round2(totalValue),
+      effectiveRate: amountCents > 0n ? round2((totalValue / centsToNumber(amountCents)) * 100) : 0,
+      contributions: contributions.sort((a, b) => b.value - a.value),
       missed
     });
   }
 
-  options.sort((a, b) => (b.totalReward - a.totalReward)
+  options.sort((a, b) => (b.totalValue - a.totalValue)
     || (b.contributions.length - a.contributions.length)
     || String(a.card.name || '').localeCompare(String(b.card.name || '')));
 
@@ -846,6 +894,68 @@ function recommend({ events, txns, amount, merchant = '', at = new Date(), cardI
     consideredEvents: active.length,
     options: options.slice(0, Math.max(1, limit))
   };
+}
+
+const MAX_PARTS = 3;
+
+/**
+ * How to pay one amount in several parts when that earns clearly more than
+ * the best single payment — typically filling up a high-rate campaign's cap
+ * and putting the rest on another card. Takes recommend()'s input; returns
+ * null when splitting isn't worth it.
+ *
+ * Greedy: each step takes the best-rate payment among the amounts that just
+ * fill some campaign's cap (at least its minimum purchase), and the whole
+ * remainder.
+ */
+function splitPlan(input, { minGain = 10 } = {}) {
+  const when = toDate(input.at || new Date());
+  const active = input.events.filter((ev) => eventTiming(ev, when).phase === 'active' && idList(ev.cards).length);
+  const whole = recommend({ ...input, limit: 1 }).options[0];
+  const single = whole ? whole.totalValue : 0;
+  const paid = [];
+  const parts = [];
+  let left = Number(input.amount);
+  while (left > 0) {
+    const txns = input.txns.concat(paid);
+    const sizes = new Set([left]);
+    if (parts.length < MAX_PARTS - 1) {
+      for (const ev of active) {
+        const u = computeUsage(ev, txns, cycleWindowAt(ev, when));
+        if (!u || !(u.remainingCapAmount > 0)) continue;
+        const perPurchase = u.minimumSpendScope === 'perTransaction' ? u.minimumSpend || 0 : 0;
+        const fill = Math.ceil(Math.max(u.remainingCapAmount, perPurchase));
+        if (fill < left) sizes.add(fill);
+      }
+    }
+    let best = null;
+    for (const size of sizes) {
+      const option = recommend({ ...input, txns, amount: size, limit: 1 }).options[0];
+      const rate = option ? option.totalValue / size : 0;
+      if (!best || rate > best.rate + 1e-9 || (Math.abs(rate - best.rate) <= 1e-9 && size > best.size)) best = { size, option, rate };
+    }
+    if (!(best.rate > 0)) best = { size: left, option: best.option };
+    if (!best.option) return null;
+    const { option } = best;
+    const last = parts[parts.length - 1];
+    if (last && last.cardId === option.cardId && last.paymentMethodId === option.paymentMethodId) {
+      last.amount = round2(last.amount + best.size);
+      last.value = round2(last.value + option.totalValue);
+    } else {
+      parts.push({
+        amount: best.size, cardId: option.cardId, card: option.card, paymentMethodId: option.paymentMethodId, paymentMethod: option.paymentMethod,
+        value: option.totalValue, titles: option.contributions.filter((c) => c.reward > 0).map((c) => c.title),
+        needsRegistration: option.contributions.some((c) => c.reward > 0 && c.needsRegistration)
+      });
+    }
+    paid.push({
+      id: `part-${paid.length}`, cardId: option.cardId, paymentMethodId: option.paymentMethodId, amount: best.size, transactionAt: when, note: input.merchant || '', card: option.card, paymentMethod: option.paymentMethod
+    });
+    left = round2(left - best.size);
+  }
+  const totalValue = round2(parts.reduce((s, p) => s + p.value, 0));
+  const gain = round2(totalValue - single);
+  return parts.length > 1 && gain >= minGain ? { parts, totalValue, singleValue: single, gain } : null;
 }
 
 module.exports = {
@@ -885,7 +995,11 @@ module.exports = {
   evaluateCycle,
   computeUsage,
   transactionReward,
+  attributeCycle,
+  unitValue,
+  txnBefore,
   summarizeTransactionReward,
   REWARD_UNIT_LABELS,
-  recommend
+  recommend,
+  splitPlan
 };

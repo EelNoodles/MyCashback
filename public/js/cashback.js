@@ -15,8 +15,9 @@
     sort: A.store.get('cb.sort', 'deadline'),
     group: A.store.get('cb.group', 'none'),
     events: [],
-    cards: [],
+    cards: [], // retired ones included, like pms
     pms: [],
+    points: [],
     range: 'cycle',
     audit: null,
     aiModels: [],
@@ -187,7 +188,7 @@
     if (ev.cycleType === 'weekly' || ev.cycleType === 'biweekly') cycle += `${WEEKDAY[ev.cycleAnchorDay || 1]}重置`;
     if (t.cycle) cycle += `<br><span class="muted">本期 ${F.date(t.cycle.start)}～${F.date(t.cycle.end)}</span>`;
     rows.push(['計算週期', cycle]);
-    rows.push(['回饋', `${esc(A.rewardRateText(ev))}${ev.rewardType && ev.rewardType !== 'cash' ? `（${{ point: '點數', coupon: '折價券', other: '其他' }[ev.rewardType]}）` : ''}`]);
+    rows.push(['回饋', `${esc(A.rewardRateText(ev))}${ev.rewardType && ev.rewardType !== 'cash' ? `（${ev.point ? esc(ev.point.name) : { point: '點數', coupon: '折價券', other: '其他' }[ev.rewardType]}）` : ''}`]);
     rows.push(['每期上限', ev.maxReward != null ? F.reward(ev.maxReward, ev.rewardType) : '不限']);
     if (ev.minimumSpend != null && Number(ev.minimumSpend) > 0) {
       rows.push(['門檻', `${ev.minimumSpendScope === 'cycleTotal' ? '本期累積滿' : '單筆滿'} ${F.money(ev.minimumSpend, { decimals: 0 })}`]);
@@ -334,12 +335,15 @@
     $('excludeBox').hidden = !form.excludeMerchantMatch.checked;
     $('regDateField').hidden = !form.requiresRegistration.checked;
     $('unspecWrap').hidden = !state.form.pms.size;
+    $('pointField').hidden = form.rewardType.value !== 'point' || !state.points.length;
   }
+  form.rewardType.addEventListener('change', toggleBoxes);
   ['requireMerchantMatch', 'excludeMerchantMatch', 'requiresRegistration'].forEach((n) => form[n].addEventListener('change', toggleBoxes));
 
   function renderPickers() {
-    const pick = (list, set, kind) => (list.length
-      ? list.map((x) => `<button type="button" class="chip" data-pick="${kind}" data-id="${x.id}" aria-pressed="${set.has(x.id)}">${x.imageUrl ? `<img class="chip-img" src="${esc(A.asset(x.imageUrl))}" alt="">` : ''}${esc(x.name)}</button>`).join('')
+    const usable = (list, set) => list.filter((x) => !x.archivedAt || set.has(x.id));
+    const pick = (list, set, kind) => (usable(list, set).length
+      ? usable(list, set).map((x) => `<button type="button" class="chip" data-pick="${kind}" data-id="${x.id}" aria-pressed="${set.has(x.id)}">${x.imageUrl ? `<img class="chip-img" src="${esc(A.asset(x.imageUrl))}" alt="">` : ''}${esc(x.name)}</button>`).join('')
       : `<a class="text-sm text-brand-600 underline" href="${A.url(kind === 'card' ? '/tags' : '/tags?tab=pm')}">先新增${kind === 'card' ? '卡片' : '支付方式'}</a>`);
     $('cardPick').innerHTML = pick(state.cards, state.form.cards, 'card');
     $('pmPick').innerHTML = pick(state.pms, state.form.pms, 'pm');
@@ -364,6 +368,8 @@
     const set = (n, v) => { if (form[n]) form[n].value = v == null ? '' : v; };
     ['title', 'startDate', 'endDate', 'sourceUrl', 'cashbackPercent', 'cashbackFixed', 'maxReward', 'minimumSpend', 'note', 'description', 'registeredAt'].forEach((n) => set(n, src[n] != null ? (['cashbackPercent', 'cashbackFixed', 'maxReward', 'minimumSpend'].includes(n) ? Number(src[n]) : src[n]) : ''));
     set('rewardType', src.rewardType || 'cash');
+    form.pointId.innerHTML = '<option value="">不指定（1 點當 1 元）</option>' + state.points.map((p) => `<option value="${p.id}">${esc(p.name)}${p.valuePerPoint != null ? `（1 點＝${F.num(p.valuePerPoint, 4)} 元）` : '（未設定每點價值）'}</option>`).join('');
+    set('pointId', src.pointId || '');
     set('cycleType', src.cycleType || 'none');
     set('rewardCalcMode', src.rewardCalcMode || 'aggregate');
     set('rewardRounding', src.rewardRounding || 'round');
@@ -400,6 +406,7 @@
       cashbackPercent: pct ? form.cashbackPercent.value || null : null,
       cashbackFixed: pct ? null : form.cashbackFixed.value || null,
       rewardType: form.rewardType.value,
+      pointId: form.rewardType.value === 'point' ? form.pointId.value || null : null,
       maxReward: form.maxReward.value || null,
       minimumSpend: form.minimumSpend.value || null,
       minimumSpendScope: state.form.scope,
@@ -686,6 +693,9 @@
     rForm.receivedDate.value = receipt ? receipt.receivedDate : F.inputDate(new Date());
     rForm.receivedAmount.value = receipt ? receipt.receivedAmount : '';
     rForm.note.value = receipt ? receipt.note || '' : '';
+    $('addToPointWrap').hidden = !ev.point;
+    rForm.addToPoint.checked = !!ev.point && (!receipt || receipt.addedToPoint);
+    $('addToPointText').textContent = ev.point ? `同時加進「${ev.point.name}」的餘額` : '';
     const expected = receipt ? receipt.expectedAmount : (ev.usage && ev.usage.estimatedReward);
     $('receiptInfo').innerHTML = `<div class="font-semibold">${esc(ev.title)}</div><div class="mt-0.5 muted">系統計算應得 <b class="text-slate-900 dark:text-white">${expected != null ? F.reward(expected, ev.rewardType) : '—'}</b>（依期間自動重算並存成快照）</div>`;
     A.sheet.open('receiptSheet');
@@ -699,7 +709,8 @@
       receivedDate: rForm.receivedDate.value || null,
       periodStart: rForm.periodStart.value || null,
       periodEnd: rForm.periodEnd.value || null,
-      note: rForm.note.value || null
+      note: rForm.note.value || null,
+      ...($('addToPointWrap').hidden ? {} : { addToPoint: rForm.addToPoint.checked })
     };
     const btn = rForm.closest('.sheet').querySelector('[type=submit]');
     A.setLoading(btn, true);
@@ -733,9 +744,10 @@
     $('fGroup').value = state.group;
     syncFilterDot();
     try {
-      const { cards, pms } = await A.loadTags();
+      const [{ allCards: cards, allPms: pms }, points] = await Promise.all([A.loadTags(), A.get('/points')]);
       state.cards = cards;
       state.pms = pms;
+      state.points = points;
       $('fCard').insertAdjacentHTML('beforeend', cards.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join(''));
       $('fPm').insertAdjacentHTML('beforeend', pms.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join(''));
     } catch (_) { /* pickers will show a link instead */ }

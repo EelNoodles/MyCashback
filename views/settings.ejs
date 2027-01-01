@@ -33,6 +33,7 @@
     <section class="card overflow-hidden">
       <div class="list">
         <a class="row row-tap" href="<%= url('/tags') %>"><span class="grid h-9 w-9 place-items-center rounded-lg bg-brand-50 text-brand-600 dark:bg-brand-500/15 dark:text-brand-300"><svg class="i"><use href="#i-card"/></svg></span><span class="flex-1 font-medium">卡片與支付方式</span><span class="text-sm muted" id="tagCount"></span><svg class="i i-sm faint"><use href="#i-chevron-right"/></svg></a>
+        <a class="row row-tap" href="<%= url('/tags?tab=review') %>"><span class="grid h-9 w-9 place-items-center rounded-lg bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-300"><svg class="i"><use href="#i-audit"/></svg></span><span class="flex-1 font-medium">卡片健檢</span><svg class="i i-sm faint"><use href="#i-chevron-right"/></svg></a>
         <a class="row row-tap" href="<%= url('/transactions/map') %>"><span class="grid h-9 w-9 place-items-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-300"><svg class="i"><use href="#i-map"/></svg></span><span class="flex-1 font-medium">消費地圖</span><svg class="i i-sm faint"><use href="#i-chevron-right"/></svg></a>
       </div>
     </section>
@@ -43,7 +44,7 @@
         <span class="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-300"><svg class="i"><use href="#i-bell"/></svg></span>
         <div class="min-w-0 flex-1">
           <div class="font-medium">每日 21:00 提醒</div>
-          <div class="text-[13px] muted">點數即將到期、活動快結束但還沒拿滿、本期即將重置、還沒登錄的活動</div>
+          <div class="text-[13px] muted">點數即將到期、活動快結束但還沒拿滿、本期即將重置、還沒登錄的活動、繳款日、快達成的免年費門檻</div>
           <div class="mt-1 text-[13px]" id="pushStatus"></div>
         </div>
       </div>
@@ -52,14 +53,33 @@
 
     <h2 class="section-title"><span>API 金鑰（外部串接）</span><a href="<%= url('/developers') %>">串接文件</a></h2>
     <section class="card card-pad">
-      <p class="text-[13px] muted">讓記帳 App、捷徑或自動化工具回報交易、查詢「刷哪張」。一把金鑰可同時用於寫入與查詢。</p>
+      <p class="text-[13px] muted">讓記帳 App、捷徑或自動化工具讀取清單、查詢「刷哪張」、回報交易。每個工具用自己的金鑰，權限給夠用的就好。</p>
       <div id="newToken" class="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-100" hidden>
         <div class="font-semibold">金鑰已建立，請立即複製 — 關閉後無法再查看</div>
         <code class="mt-2 block break-all rounded-lg bg-white/70 p-2 font-mono text-[12px] dark:bg-black/30" id="newTokenValue"></code>
         <button type="button" class="btn btn-success btn-sm mt-2" id="copyToken"><svg class="i i-sm"><use href="#i-copy"/></svg>複製金鑰</button>
       </div>
       <div id="apiKeys" class="mt-3"></div>
-      <form id="apiKeyForm" class="mt-3 flex gap-2"><input name="name" class="input flex-1" maxlength="120" placeholder="金鑰名稱，例如：記帳 App" required><button class="btn btn-primary" type="submit">建立</button></form>
+      <form id="apiKeyForm" class="mt-3 space-y-2">
+        <input name="name" class="input" maxlength="120" placeholder="金鑰名稱，例如：記帳 App" required>
+        <div class="flex gap-2"><select name="scope" class="select flex-1" aria-label="權限"><option value="full">完整：讀取與回報</option><option value="read">唯讀：只能查詢</option><option value="lists">只有卡片與支付清單</option></select><button class="btn btn-primary" type="submit">建立</button></div>
+      </form>
+    </section>
+
+    <h2 class="section-title">共用卡片與支付清單</h2>
+    <section class="card card-pad space-y-3">
+      <p class="text-[13px] muted">清單只在這裡維護，其他工具用金鑰讀這個網址就會同步。停用的卡會自動從清單消失，改名也不影響，因為每張卡有固定的 id。</p>
+      <div><div class="label">清單網址</div><button type="button" class="flex w-full items-center gap-2 rounded-xl bg-slate-50 py-2.5 pl-3.5 pr-3 text-left dark:bg-slate-800/60" data-copy="listsUrl"><code class="min-w-0 flex-1 break-all font-mono text-[12px]" id="listsUrl"></code><svg class="i i-sm shrink-0 text-brand-600 dark:text-brand-400"><use href="#i-copy"/></svg></button></div>
+      <div><div class="label">試試看（把金鑰換成你的）</div><button type="button" class="flex w-full items-center gap-2 rounded-xl bg-slate-50 py-2.5 pl-3.5 pr-3 text-left dark:bg-slate-800/60" data-copy="listsCurl"><code class="min-w-0 flex-1 break-all font-mono text-[12px]" id="listsCurl"></code><svg class="i i-sm shrink-0 text-brand-600 dark:text-brand-400"><use href="#i-copy"/></svg></button></div>
+      <p class="text-[12px] muted">只要名稱（例如 iPhone 捷徑的選單）就在網址後加 <code class="whitespace-nowrap font-mono">?format=names</code>。</p>
+    </section>
+
+    <h2 class="section-title normal-case">連接 Claude</h2>
+    <section class="card card-pad space-y-3">
+      <p class="text-[13px] muted">在 Claude 用講的就能問「這筆刷哪張」、更新權益、記交易。到 Claude 的「自訂 → 連接器」新增自訂連接器，填入：</p>
+      <div><div class="label">網址</div><button type="button" class="flex w-full items-center gap-2 rounded-xl bg-slate-50 py-2.5 pl-3.5 pr-3 text-left dark:bg-slate-800/60" data-copy="mcpUrl"><code class="min-w-0 flex-1 break-all font-mono text-[12px]" id="mcpUrl"></code><svg class="i i-sm shrink-0 text-brand-600 dark:text-brand-400"><use href="#i-copy"/></svg></button></div>
+      <div><div class="label">Request headers 的名稱</div><button type="button" class="flex w-full items-center gap-2 rounded-xl bg-slate-50 py-2.5 pl-3.5 pr-3 text-left dark:bg-slate-800/60" data-copy="mcpHeader"><code class="min-w-0 flex-1 break-all font-mono text-[12px]" id="mcpHeader"></code><svg class="i i-sm shrink-0 text-brand-600 dark:text-brand-400"><use href="#i-copy"/></svg></button></div>
+      <p class="text-[13px] muted">標頭的值貼上 API 金鑰。用「唯讀」金鑰，Claude 就只能查、不能改。金鑰不要放進網址。</p>
     </section>
 
     <h2 class="section-title"><span>AI 金鑰（Gemini）</span></h2>
@@ -71,6 +91,15 @@
         <input name="key" class="input font-mono" type="password" autocomplete="off" spellcheck="false" placeholder="AIza…" required>
         <button class="btn btn-primary btn-block" type="submit">新增並設為使用中</button>
       </form>
+    </section>
+
+    <h2 class="section-title">匯出</h2>
+    <section class="card card-pad">
+      <p class="text-[13px] muted">交易可用 Excel 或 Google 試算表開啟，附每筆的估計回饋。完整備份包含所有資料，但不含完整卡號與金鑰。</p>
+      <div class="mt-3 grid grid-cols-2 gap-2">
+        <a class="btn btn-secondary" href="<%= url('/api/export/transactions.csv') %>" download>交易 CSV</a>
+        <a class="btn btn-secondary" href="<%= url('/api/export/backup.json') %>" download>完整備份 JSON</a>
+      </div>
     </section>
 
     <h2 class="section-title">說明</h2>

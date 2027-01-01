@@ -19,7 +19,8 @@ module.exports = (sequelize, DataTypes) => {
       allowNull: true,
       comment: '別名清單（換行或逗號分隔），供外部記帳系統回報名稱比對'
     },
-    note: { type: DataTypes.STRING(500), allowNull: true }
+    note: { type: DataTypes.STRING(500), allowNull: true },
+    archivedAt: { type: DataTypes.DATE, allowNull: true, comment: '停用時間；停用後不再出現在選單、清單與建議，但紀錄保留' }
   }, {
     tableName: 'payment_methods',
     indexes: [

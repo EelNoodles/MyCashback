@@ -56,7 +56,7 @@ async function phone(t, { dark = false, desktop = false, width = 390 } = {}) {
   return page;
 }
 
-const PAGES = ['/', '/recommend?amount=1000&merchant=全聯', '/cashback', '/cashback?tab=audit', '/perks', '/transactions', '/points', '/settings', '/tags', '/tags?tab=pm', '/developers', '/transactions/map'];
+const PAGES = ['/', '/recommend?amount=1000&merchant=全聯', '/cashback', '/cashback?tab=audit', '/perks', '/transactions', '/points', '/settings', '/tags', '/tags?tab=pm', '/tags?tab=review', '/recommend?view=shops', '/recommend?view=missed', '/developers', '/transactions/map'];
 
 /**
  * Elements sticking out past the layout width. Measured by rect so neither a
@@ -433,10 +433,10 @@ test('a perk of my own: opening result, use, and a hint on 刷哪張', async (t)
   await page.fill('#perkForm [name=limit_total]', '2');
   await page.fill('#perkForm [name=keywords]', 'E2E咖啡');
   await page.click('#formSheet [type=submit]');
-  const awaiting = page.locator('#awaitingList', { hasText: 'E2E 咖啡半價' });
+  const awaiting = page.locator('#awaitingList > div', { hasText: 'E2E 咖啡半價' }); // catalogue perks may be waiting too
   await awaiting.locator('[data-result="claimed"]').click();
   await page.locator('#pendingList', { hasText: 'E2E 咖啡半價' }).waitFor();
-  assert.equal(await page.locator('#awaitingSection').isVisible(), false);
+  assert.equal(await awaiting.count(), 0);
 
   await page.goto(BASE + `/recommend?amount=100&merchant=${encodeURIComponent('E2E咖啡')}`, { waitUntil: 'networkidle' });
   const hint = page.locator('a.row', { hasText: 'E2E 咖啡半價' });
@@ -465,6 +465,111 @@ test('perks: calendar address and pasting an update', async (t) => {
   await paste.fill('這是更新：\n```json\n{ "perks": [{ "externalRef": "e2e:paste", "title": "E2E 貼上的權益", "limits": [{ "count": 4, "per": "year" }] }] }\n```');
   await page.locator('#syncSheet button', { hasText: '匯入' }).click();
   await page.locator('#perkList', { hasText: 'E2E 貼上的權益' }).waitFor({ state: 'attached' });
+  assert.deepEqual(page.errors, []);
+  await page.context().close();
+});
+
+test('cards: fill in a fee, read the review, retire a card and bring it back', async (t) => {
+  const page = await phone(t);
+  if (!page) return;
+  await page.goto(BASE + '/tags', { waitUntil: 'networkidle' });
+  const tile = page.locator('#cardList article', { hasText: '台新 @GoGo' });
+  await tile.locator('button', { hasText: '編輯' }).click();
+  await page.fill('#cardForm [name=annualFee]', '1200');
+  await page.fill('#cardForm [name=feeWaiveCount]', '2');
+  await page.click('#cardSheet [type=submit]');
+  await page.locator('.toast', { hasText: '已更新卡片' }).waitFor();
+  await page.click('#tabs [data-tab=review]');
+  const review = page.locator('#reviewList article', { hasText: '台新 @GoGo' });
+  await review.waitFor();
+  assert.match(await review.textContent(), /年費 NT\$1,200/);
+  assert.match(await page.locator('#reviewList').textContent(), /近 12 個月淨賺/);
+  await review.click();
+  await page.locator('#cardSheet').waitFor({ state: 'visible' });
+  assert.equal(await page.inputValue('#cardForm [name=annualFee]'), '1200');
+  await page.selectOption('#cardForm [name=kind]', 'bank');
+  assert.equal(await page.locator('#planSection').isVisible(), false, 'a bank account has no bill or fee');
+
+  await page.click('#cArchive');
+  await page.locator('.toast', { hasText: '已停用' }).waitFor();
+  await page.click('#tabs [data-tab=card]');
+  const retired = page.locator('#cardList details', { hasText: '台新 @GoGo' });
+  await retired.locator('summary').click();
+  await page.goto(BASE + '/transactions?new=1', { waitUntil: 'networkidle' });
+  assert.equal(await page.locator('#cardPick button', { hasText: '台新 @GoGo' }).count(), 0, 'no longer offered for a new purchase');
+  assert.equal(await page.locator('#cardPick button', { hasText: '國泰 CUBE' }).count(), 1);
+  assert.equal(await page.locator('#fCard option', { hasText: '台新 @GoGo' }).count(), 1, 'its purchases can still be filtered');
+
+  await page.goto(BASE + '/tags', { waitUntil: 'networkidle' });
+  await retired.locator('summary').click();
+  await retired.locator('article', { hasText: '台新 @GoGo' }).locator('button', { hasText: '編輯' }).click();
+  await page.click('#cArchive');
+  await page.locator('.toast', { hasText: '已恢復使用' }).waitFor();
+  assert.deepEqual(page.errors, []);
+  await page.context().close();
+});
+
+test('刷哪張: paying in parts, usual shops, and what was missed', async (t) => {
+  const page = await phone(t);
+  if (!page) return;
+  await page.goto(BASE + '/recommend?amount=12000', { waitUntil: 'networkidle' });
+  const split = page.locator('#results section', { hasText: '筆更划算' });
+  assert.match(await split.textContent(), /拆成 [23] 筆更划算.*多 NT\$\d/s);
+
+  await page.click('#views [data-view=shops]');
+  const shop = page.locator('#shops [data-shop]', { hasText: '全聯' });
+  assert.match(await shop.textContent(), /平常刷 國泰 CUBE/);
+  await shop.click();
+  await page.locator('#results').locator('text=最划算').first().waitFor();
+  assert.match(await page.inputValue('#merchant'), /全聯/);
+  assert.ok(Number(await page.inputValue('#amount')) > 0);
+
+  await page.click('#views [data-view=missed]');
+  await page.locator('#missed', { hasText: /少拿|沒有交易/ }).waitFor();
+  await page.click('#missedSwitch [data-switch=any]');
+  await page.locator('#missed', { hasText: /店家不一定收|沒有交易/ }).waitFor();
+  assert.deepEqual(page.errors, []);
+  await page.context().close();
+});
+
+test('points campaign: pick the point, and a receipt adds to its balance', async (t) => {
+  const page = await phone(t);
+  if (!page) return;
+  const balance = async () => (await (await page.request.get(BASE + '/api/points')).json()).find((p) => p.name === 'LINE Points').currentBalance;
+  const before = await balance();
+  const ev = (await (await page.request.get(BASE + '/api/cashback?status=all')).json()).find((e) => e.title === 'CUBE 玩數位 3%');
+  await page.goto(BASE + `/cashback?open=${ev.id}`, { waitUntil: 'networkidle' });
+  await page.locator('.sheet-root:not([hidden])', { hasText: 'LINE Points' }).waitFor();
+  await page.locator('.sheet-root:not([hidden]) button', { hasText: '入帳' }).first().click();
+  await page.locator('#addToPointWrap').waitFor({ state: 'visible' });
+  await page.fill('#receiptForm [name=receivedAmount]', '30');
+  await page.check('#receiptForm [name=addToPoint]');
+  await page.locator('#receiptForm').evaluate((f) => f.requestSubmit());
+  await page.locator('.toast').first().waitFor();
+  assert.equal(await balance(), before + 30);
+  assert.deepEqual(page.errors, []);
+  await page.context().close();
+});
+
+test('settings: a lists-only key reads the shared lists and nothing else', async (t) => {
+  const page = await phone(t);
+  if (!page) return;
+  await page.goto(BASE + '/settings', { waitUntil: 'networkidle' });
+  assert.equal(await page.textContent('#listsUrl'), `${BASE}/api/external/lists`);
+  assert.equal(await page.textContent('#mcpUrl'), `${BASE}/mcp`);
+  await page.fill('#apiKeyForm [name=name]', '清單工具');
+  await page.selectOption('#apiKeyForm [name=scope]', 'lists');
+  await page.click('#apiKeyForm [type=submit]');
+  await page.waitForFunction(() => /^mcb_/.test(document.getElementById('newTokenValue').textContent));
+  const headers = { 'X-API-Key': await page.textContent('#newTokenValue') };
+  const url = await page.textContent('#listsUrl');
+  const lists = await (await fetch(url, { headers })).json();
+  assert.ok(lists.cards.length > 3 && !lists.cards.some((c) => c.name === '悠遊聯名卡（舊）'));
+  assert.equal((await fetch(`${BASE}/api/external/summary`, { headers })).status, 403);
+  const row = page.locator('#apiKeys select');
+  await row.last().selectOption('read');
+  await page.locator('.toast', { hasText: '唯讀' }).waitFor();
+  assert.equal((await fetch(`${BASE}/api/external/summary`, { headers })).status, 200);
   assert.deepEqual(page.errors, []);
   await page.context().close();
 });

@@ -5,7 +5,8 @@
 信用卡回饋、交易紀錄與點數管理 API。所有日期計算以伺服器時區（APP_TIMEZONE，預設 Asia/Taipei）為準。
 
 ## 認證
-- **API 金鑰**（外部串接）：在 App「設定 → API 金鑰」建立，呼叫時帶 `Authorization: Bearer <token>`（或 `X-API-Key: <token>`）。可用於 `/api/ingest/*` 與 `/api/external/*`。每把金鑰每分鐘最多 300 次請求。
+- **API 金鑰**（外部串接）：在 App「設定 → API 金鑰」建立，呼叫時帶 `Authorization: Bearer <token>`（或 `X-API-Key: <token>`）。可用於 `/api/external/*`、`/api/ingest/*`、`/mcp`，以及 `GET /api/tags/cards`、`GET /api/tags/payment-methods`。每把金鑰每分鐘最多 300 次請求。
+- **金鑰權限**：`full` 讀取與回報；`read` 只能讀取；`lists` 只能讀卡片與支付清單。權限不足回 403 `INSUFFICIENT_SCOPE`。
 - **Session Cookie**（App 內部）：登入後瀏覽器自動帶 `session` Cookie。其餘 `/api/*` 都屬此類，外部程式請改用上面的 API 金鑰端點。
 
 ## 錯誤格式
@@ -16,21 +17,328 @@
 
 ## 目錄
 
+- [外部串接：共用清單](#外部串接共用清單)（3）
 - [外部串接：回報交易](#外部串接回報交易)（5）
 - [外部串接：回報權益](#外部串接回報權益)（2）
-- [外部串接：查詢](#外部串接查詢)（7）
+- [外部串接：查詢](#外部串接查詢)（8）
+- [外部串接：Claude](#外部串接claude)（1）
 - [首頁](#首頁)（1）
-- [回饋活動](#回饋活動)（8）
-- [回饋核對](#回饋核對)（5）
+- [回饋活動](#回饋活動)（9）
+- [回饋核對](#回饋核對)（6）
 - [交易紀錄](#交易紀錄)（7）
 - [API 金鑰](#api-金鑰)（4）
 - [點數](#點數)（20）
-- [卡片與支付方式](#卡片與支付方式)（10）
+- [卡片與支付方式](#卡片與支付方式)（11）
 - [卡片權益](#卡片權益)（16）
 - [AI](#ai)（8）
+- [匯出](#匯出)（2）
 - [推播](#推播)（2）
 - [登入](#登入)（3）
 - [系統](#系統)（5）
+
+## 外部串接：共用清單
+
+卡片與支付方式只在 MyCashback 維護，其他工具用 API 金鑰讀取。
+
+### `GET /api/external/lists` — 卡片與支付方式清單（一次取得）
+
+**認證**：API 金鑰
+
+MyCashback 是唯一要維護的清單，其他工具讀這個端點同步即可。任何權限的金鑰都能用。
+
+- 請以 `id` 當對應鍵：改名不影響，回報交易時也可以直接帶 `cardId` / `paymentMethodId`。
+- 停用的卡片與支付方式預設不列出。
+- 清單沒變時 `version` 與 `ETag` 都不變：下次帶 `If-None-Match: <ETag>` 會回 **304**（沒有內容），適合定時同步。
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `archived` | query | string | 1=也列出停用的（active 為 false）（1） |
+| `usage` | query | string | 1=附交易筆數與最近使用時間，並依使用次數排序（1） |
+| `format` | query | string | names=只回名稱陣列，方便捷徑做選單（names） |
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `version` | string | 清單版本，內容有變才會變 |
+| `cards` | MasterCard[] |  |
+| `paymentMethods` | MasterPaymentMethod[] |  |
+
+```json
+{
+  "version": "9f2c51aa07de4b13",
+  "cards": [
+    {
+      "id": 1,
+      "name": "玉山 Pi 卡",
+      "aliases": [
+        "Pi卡"
+      ],
+      "color": "hsl(210,70%,55%)",
+      "imageUrl": "https://example.com/uploads/cards/pi.png",
+      "note": null,
+      "active": true,
+      "updatedAt": "2026-11-10T02:00:00.000Z",
+      "kind": "credit",
+      "issuer": "玉山銀行",
+      "network": "jcb",
+      "tier": "precious",
+      "tierLabel": "JCB 晶緻卡",
+      "lastFour": "1234",
+      "statementDay": 5,
+      "dueDay": 20
+    }
+  ],
+  "paymentMethods": [
+    {
+      "id": 3,
+      "name": "LINE Pay",
+      "aliases": [
+        "LINEPAY"
+      ],
+      "color": "hsl(140,70%,55%)",
+      "imageUrl": null,
+      "note": null,
+      "active": true,
+      "updatedAt": "2026-11-10T02:00:00.000Z"
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
+| 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
+| 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/external/lists' \
+  -H 'Authorization: Bearer mcb_你的金鑰'
+```
+
+### `GET /api/external/payment-methods` — 支付方式清單
+
+**認證**：API 金鑰
+
+任何權限的金鑰都能用。清單沒變時 `version` 與 `ETag` 都不變：下次帶 `If-None-Match: <ETag>` 會回 **304**（沒有內容），適合定時同步。
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `archived` | query | string | 1=也列出停用的（active 為 false）（1） |
+| `usage` | query | string | 1=附交易筆數與最近使用時間，並依使用次數排序（1） |
+| `format` | query | string | names=只回名稱陣列，方便捷徑做選單（names） |
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `version` | string | 清單版本 |
+| `paymentMethods` | MasterPaymentMethod[] |  |
+
+```json
+{
+  "version": "9f2c51aa07de4b13",
+  "paymentMethods": [
+    {
+      "id": 3,
+      "name": "LINE Pay",
+      "aliases": [
+        "LINEPAY"
+      ],
+      "color": "hsl(140,70%,55%)",
+      "imageUrl": null,
+      "note": null,
+      "active": true,
+      "updatedAt": "2026-11-10T02:00:00.000Z"
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
+| 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
+| 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/external/payment-methods' \
+  -H 'Authorization: Bearer mcb_你的金鑰'
+```
+
+### `GET /api/external/cards` — 卡片清單（可附回饋活動）
+
+**認證**：API 金鑰
+
+預設每張卡附上綁定的活動、完整條件與本期使用量。只要清單就帶 `events=none`；「只有清單」權限的金鑰一律不含活動。清單沒變時 `version` 與 `ETag` 都不變：下次帶 `If-None-Match: <ETag>` 會回 **304**（沒有內容），適合定時同步。（附活動時含產生時間，每次都不同。）
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `events` | query | string | none=不附活動（none） |
+| `status` | query | string | 附哪些活動：active=未結束（含即將開始，預設）、ongoing=進行中、upcoming=即將開始、expired=已結束、all=全部（active / ongoing / upcoming / expired / all） |
+| `archived` | query | string | 1=也列出停用的（active 為 false）（1） |
+| `usage` | query | string | 1=附交易筆數與最近使用時間，並依使用次數排序（1） |
+| `format` | query | string | names=只回名稱陣列，方便捷徑做選單（names） |
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `generatedAt` | datetime | 產生時間（附活動時） |
+| `version` | string | 清單版本 |
+| `cards` | MasterCard + object[] |  |
+
+```json
+{
+  "generatedAt": "2026-11-15T05:00:00.000Z",
+  "version": "9f2c51aa07de4b13",
+  "cards": [
+    {
+      "id": 1,
+      "name": "玉山 Pi 卡",
+      "aliases": [
+        "Pi卡"
+      ],
+      "color": "hsl(210,70%,55%)",
+      "imageUrl": "https://example.com/uploads/cards/pi.png",
+      "note": null,
+      "active": true,
+      "updatedAt": "2026-11-10T02:00:00.000Z",
+      "kind": "credit",
+      "issuer": "玉山銀行",
+      "network": "jcb",
+      "tier": "precious",
+      "tierLabel": "JCB 晶緻卡",
+      "lastFour": "1234",
+      "statementDay": 5,
+      "dueDay": 20,
+      "events": [
+        {
+          "id": 12,
+          "userId": 1,
+          "title": "玉山 Pi 卡 LINE Pay 5%",
+          "description": null,
+          "note": "需登錄，名額 10 萬名",
+          "startDate": "2026-10-01",
+          "endDate": "2026-12-31",
+          "cashbackPercent": "5.000",
+          "cashbackFixed": null,
+          "rewardType": "cash",
+          "maxReward": "300.00",
+          "minimumSpend": "200.00",
+          "minimumSpendScope": "perTransaction",
+          "cycleType": "monthly",
+          "cycleAnchorDay": 1,
+          "matchUnspecifiedPayment": false,
+          "requireMerchantMatch": false,
+          "merchantKeywords": null,
+          "excludeMerchantMatch": true,
+          "excludeMerchantKeywords": "繳費\n儲值",
+          "rewardRounding": "round",
+          "rewardCalcMode": "aggregate",
+          "rewardPrecision": 0,
+          "requiresRegistration": true,
+          "registeredAt": "2026-10-02",
+          "sourceUrl": "https://example.com/promo",
+          "cards": [
+            {
+              "id": 1,
+              "name": "玉山 Pi 卡",
+              "imageUrl": null,
+              "color": "hsl(210,70%,55%)",
+              "network": "jcb"
+            }
+          ],
+          "paymentMethods": [
+            {
+              "id": 3,
+              "name": "LINE Pay",
+              "imageUrl": null
+            }
+          ],
+          "needsRegistration": false,
+          "timing": {
+            "phase": "active",
+            "daysUntilStart": 0,
+            "daysLeft": 46,
+            "progress": 49.5,
+            "cycle": {
+              "start": "2026-11-01",
+              "end": "2026-11-30",
+              "resetDate": "2026-12-01",
+              "length": 30,
+              "daysLeft": 16,
+              "progress": 46.7,
+              "endsWithEvent": false
+            }
+          },
+          "usage": {
+            "cycleStart": "2026-10-31T16:00:00.000Z",
+            "cycleEnd": "2026-11-30T16:00:00.000Z",
+            "rewardKind": "percent",
+            "usedAmount": 5000,
+            "txnCount": 3,
+            "excludedCount": 1,
+            "qualifyingCount": null,
+            "estimatedReward": 250,
+            "potentialReward": 250,
+            "cap": 300,
+            "capReached": false,
+            "capUsedPercent": 83.33,
+            "remainingReward": 50,
+            "remainingCapAmount": 990,
+            "remainingCapTransactions": null,
+            "minimumSpend": 200,
+            "minimumSpendScope": "perTransaction",
+            "thresholdMet": true,
+            "remainingToThreshold": 0,
+            "effectiveRate": 5,
+            "rewardRounding": "round",
+            "rewardCalcMode": "aggregate",
+            "rewardPrecision": 0,
+            "txnRewards": null
+          },
+          "createdAt": "2026-10-01T02:00:00.000Z",
+          "updatedAt": "2026-10-02T02:00:00.000Z"
+        }
+      ]
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
+| 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
+| 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/external/cards' \
+  -H 'Authorization: Bearer mcb_你的金鑰'
+```
 
 ## 外部串接：回報交易
 
@@ -50,8 +358,10 @@
 
 | 欄位 | 型別 | 說明 |
 | --- | --- | --- |
+| `cardId` | integer | 卡片 ID（取自清單 API；有帶就優先使用，改名也不受影響） |
 | `cardName` | string | 卡片名稱；比對順序：完全相同 → 忽略大小寫/空白的名稱或別名 |
 | `cardLastFour` | string | （選填）卡號末四碼；名稱對不到時改用末四碼比對 |
+| `paymentMethodId` | integer \| null | （選填）支付方式 ID（取自清單 API；有帶就優先使用） |
 | `paymentMethodName` | string \| null | （選填）支付方式名稱或別名；沒用電子支付就省略或傳 null / "" |
 | `amount` * | number | 金額，大於 0 |
 | `transactionAt` | string | 交易時間，ISO 8601 建議帶時區；省略=現在 |
@@ -186,6 +496,7 @@
 | 400 | `LOCATION_INVALID` | 經緯度超出範圍 |
 | 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
 | 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
 | 422 | `CARD_NOT_FOUND` | 對不到卡片（回應附 knownCards 清單） |
 | 422 | `PAYMENT_METHOD_NOT_FOUND` | 對不到支付方式（回應附 knownPaymentMethods 清單） |
 | 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
@@ -306,6 +617,7 @@ curl -X POST 'https://你的網域/api/ingest/card-transactions' \
 | 400 | `TRANSACTIONS_REQUIRED` | body 不是 { transactions: [...] } |
 | 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
 | 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
 | 413 | `BATCH_TOO_LARGE` | 超過 200 筆 |
 | 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
 
@@ -438,6 +750,7 @@ curl -X POST 'https://你的網域/api/ingest/card-transactions/batch' \
 | --- | --- | --- |
 | 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
 | 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
 | 404 | `NOT_FOUND` | 查無此 externalRef |
 | 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
 
@@ -464,8 +777,10 @@ curl -X GET 'https://你的網域/api/ingest/card-transactions/ledger-8831' \
 
 | 欄位 | 型別 | 說明 |
 | --- | --- | --- |
+| `cardId` | integer | 卡片 ID（取自清單 API；有帶就優先使用，改名也不受影響） |
 | `cardName` | string | 卡片名稱；比對順序：完全相同 → 忽略大小寫/空白的名稱或別名 |
 | `cardLastFour` | string | （選填）卡號末四碼；名稱對不到時改用末四碼比對 |
+| `paymentMethodId` | integer \| null | （選填）支付方式 ID（取自清單 API；有帶就優先使用） |
 | `paymentMethodName` | string \| null | （選填）支付方式名稱或別名；沒用電子支付就省略或傳 null / "" |
 | `amount` * | number | 金額，大於 0 |
 | `transactionAt` | string | 交易時間，ISO 8601 建議帶時區；省略=現在 |
@@ -593,6 +908,7 @@ curl -X GET 'https://你的網域/api/ingest/card-transactions/ledger-8831' \
 | 400 | `LOCATION_INVALID` | 經緯度超出範圍 |
 | 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
 | 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
 | 404 | `NOT_FOUND` | 查無此 externalRef |
 | 422 | `CARD_NOT_FOUND` | 對不到卡片（回應附 knownCards 清單） |
 | 422 | `PAYMENT_METHOD_NOT_FOUND` | 對不到支付方式（回應附 knownPaymentMethods 清單） |
@@ -641,6 +957,7 @@ curl -X PUT 'https://你的網域/api/ingest/card-transactions/ledger-8831' \
 | --- | --- | --- |
 | 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
 | 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
 | 404 | `NOT_FOUND` | 查無此 externalRef |
 | 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
 
@@ -723,6 +1040,7 @@ curl -X DELETE 'https://你的網域/api/ingest/card-transactions/ledger-8831' \
 | 400 | `PERKS_REQUIRED` | body 格式錯誤 |
 | 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
 | 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
 | 413 | `BATCH_TOO_LARGE` | 單次最多 200 項 |
 | 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
 
@@ -785,7 +1103,7 @@ curl -X POST 'https://你的網域/api/ingest/perks' \
 | `exhausted` | boolean | 目前週期的次數是否已用完 |
 | `spendRule` | object[] |  |
 | `spendText` | string \| null | 消費門檻說明 |
-| `spend` | object \| null | 依交易紀錄與曆月估算；銀行以帳單週期認定 |
+| `spend` | object \| null | 依交易紀錄估算；卡片有設結帳日時以帳單月份計算 |
 | `useByRule` | string \| null | month_end=搶到後當月底前要用完（month_end） |
 | `startDate` | date \| null | 開始日 |
 | `endDate` | date \| null | 結束日 |
@@ -798,6 +1116,7 @@ curl -X POST 'https://你的網域/api/ingest/perks' \
 | `verifiedAt` | date \| null | 內容查核日 |
 | `keywords` | string \| null | 商家關鍵字（換行分隔） |
 | `note` | string \| null | 備註 |
+| `valuePerUse` | number \| null | 每用一次約值多少元，用於卡片健檢 |
 | `claims` | PerkClaim[] |  |
 
 ```json
@@ -901,6 +1220,7 @@ curl -X POST 'https://你的網域/api/ingest/perks' \
 | 400 | `NOT_OPEN_YET` | 還沒開放 |
 | 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
 | 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
 | 404 | `NOT_FOUND` | 找不到此權益 |
 | 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
 
@@ -1061,6 +1381,7 @@ curl -X POST 'https://你的網域/api/ingest/perk-claims' \
 | --- | --- | --- |
 | 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
 | 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
 | 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
 
 **範例**
@@ -1098,6 +1419,7 @@ curl -X GET 'https://你的網域/api/external/perks' \
 | `at` | datetime | 以哪個時間點計算 |
 | `consideredEvents` | integer | 納入評估的進行中活動數 |
 | `options` | object[] |  |
+| `split` | object \| null | 拆成幾筆付更划算時（多拿 10 元以上）才有；部分活動不允許拆單 |
 | `perks` | object[] |  |
 | `best` | object \| null |  |
 
@@ -1124,6 +1446,7 @@ curl -X GET 'https://你的網域/api/external/perks' \
         "imageUrl": null
       },
       "totalReward": 30,
+      "totalValue": 30,
       "effectiveRate": 3,
       "contributions": [
         {
@@ -1156,6 +1479,7 @@ curl -X GET 'https://你的網域/api/external/perks' \
       "paymentMethodId": null,
       "paymentMethod": null,
       "totalReward": 5,
+      "totalValue": 5,
       "effectiveRate": 0.5,
       "contributions": [
         {
@@ -1185,6 +1509,8 @@ curl -X GET 'https://你的網域/api/external/perks' \
       ]
     }
   ],
+  "split": null,
+  "perks": [],
   "best": {
     "text": "國泰 CUBE + LINE Pay：約回饋 30（3%）",
     "cardName": "國泰 CUBE",
@@ -1203,6 +1529,7 @@ curl -X GET 'https://你的網域/api/external/perks' \
 | 400 | `INVALID_AMOUNT` | amount 不合法 |
 | 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
 | 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
 | 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
 
 **範例**
@@ -1335,6 +1662,7 @@ curl -X GET 'https://你的網域/api/external/recommend?amount=1000' \
 | --- | --- | --- |
 | 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
 | 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
 | 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
 
 **範例**
@@ -1344,128 +1672,50 @@ curl -X GET 'https://你的網域/api/external/summary' \
   -H 'Authorization: Bearer mcb_你的金鑰'
 ```
 
-### `GET /api/external/cards` — 卡片與其回饋活動（含本期使用量）
+### `GET /api/external/cheatsheet` — 常去的店刷哪張
 
 **認證**：API 金鑰
 
-每張卡附上綁定的活動、完整條件與本期使用量；圖片為絕對網址。
-
-**參數**
-
-| 名稱 | 位置 | 型別 | 說明 |
-| --- | --- | --- | --- |
-| `status` | query | string | active=未結束（含即將開始，預設）、ongoing=進行中、upcoming=即將開始、expired=已結束、all=全部（active / ongoing / upcoming / expired / all） |
+從近 180 天的交易找出刷過兩次以上的店，以常刷金額計算現在的最佳刷法。card / paymentMethod 為名稱。
 
 **回應 200**
 
 | 欄位 | 型別 | 說明 |
 | --- | --- | --- |
 | `generatedAt` | datetime | 產生時間 |
-| `cards` | object[] |  |
+| `days` | integer | 往回看幾天 |
+| `merchants` | object[] |  |
 
 ```json
 {
   "generatedAt": "2026-11-15T05:00:00.000Z",
-  "cards": [
+  "days": 180,
+  "merchants": [
     {
-      "id": 1,
-      "name": "玉山 Pi 卡",
-      "kind": "credit",
-      "issuer": "玉山銀行",
-      "network": "jcb",
-      "lastFour": "1234",
-      "color": "hsl(210,70%,55%)",
-      "imageUrl": null,
-      "events": [
-        {
-          "id": 12,
-          "userId": 1,
-          "title": "玉山 Pi 卡 LINE Pay 5%",
-          "description": null,
-          "note": "需登錄，名額 10 萬名",
-          "startDate": "2026-10-01",
-          "endDate": "2026-12-31",
-          "cashbackPercent": "5.000",
-          "cashbackFixed": null,
-          "rewardType": "cash",
-          "maxReward": "300.00",
-          "minimumSpend": "200.00",
-          "minimumSpendScope": "perTransaction",
-          "cycleType": "monthly",
-          "cycleAnchorDay": 1,
-          "matchUnspecifiedPayment": false,
-          "requireMerchantMatch": false,
-          "merchantKeywords": null,
-          "excludeMerchantMatch": true,
-          "excludeMerchantKeywords": "繳費\n儲值",
-          "rewardRounding": "round",
-          "rewardCalcMode": "aggregate",
-          "rewardPrecision": 0,
-          "requiresRegistration": true,
-          "registeredAt": "2026-10-02",
-          "sourceUrl": "https://example.com/promo",
-          "cards": [
-            {
-              "id": 1,
-              "name": "玉山 Pi 卡",
-              "imageUrl": null,
-              "color": "hsl(210,70%,55%)",
-              "network": "jcb"
-            }
-          ],
-          "paymentMethods": [
-            {
-              "id": 3,
-              "name": "LINE Pay",
-              "imageUrl": null
-            }
-          ],
-          "needsRegistration": false,
-          "timing": {
-            "phase": "active",
-            "daysUntilStart": 0,
-            "daysLeft": 46,
-            "progress": 49.5,
-            "cycle": {
-              "start": "2026-11-01",
-              "end": "2026-11-30",
-              "resetDate": "2026-12-01",
-              "length": 30,
-              "daysLeft": 16,
-              "progress": 46.7,
-              "endsWithEvent": false
-            }
-          },
-          "usage": {
-            "cycleStart": "2026-10-31T16:00:00.000Z",
-            "cycleEnd": "2026-11-30T16:00:00.000Z",
-            "rewardKind": "percent",
-            "usedAmount": 5000,
-            "txnCount": 3,
-            "excludedCount": 1,
-            "qualifyingCount": null,
-            "estimatedReward": 250,
-            "potentialReward": 250,
-            "cap": 300,
-            "capReached": false,
-            "capUsedPercent": 83.33,
-            "remainingReward": 50,
-            "remainingCapAmount": 990,
-            "remainingCapTransactions": null,
-            "minimumSpend": 200,
-            "minimumSpendScope": "perTransaction",
-            "thresholdMet": true,
-            "remainingToThreshold": 0,
-            "effectiveRate": 5,
-            "rewardRounding": "round",
-            "rewardCalcMode": "aggregate",
-            "rewardPrecision": 0,
-            "txnRewards": null
-          },
-          "createdAt": "2026-10-01T02:00:00.000Z",
-          "updatedAt": "2026-10-02T02:00:00.000Z"
-        }
-      ]
+      "merchant": "全聯",
+      "count": 14,
+      "totalAmount": 9800,
+      "typicalAmount": 680,
+      "usual": {
+        "cardId": 1,
+        "card": "玉山 Pi 卡",
+        "paymentMethodId": null,
+        "paymentMethod": null,
+        "value": 0
+      },
+      "best": {
+        "cardId": 1,
+        "card": "玉山 Pi 卡",
+        "paymentMethodId": 3,
+        "paymentMethod": "LINE Pay",
+        "value": 34,
+        "effectiveRate": 5,
+        "titles": [
+          "玉山 Pi 卡 LINE Pay 5%"
+        ],
+        "needsRegistration": false
+      },
+      "alreadyBest": false
     }
   ]
 }
@@ -1477,12 +1727,116 @@ curl -X GET 'https://你的網域/api/external/summary' \
 | --- | --- | --- |
 | 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
 | 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
 | 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
 
 **範例**
 
 ```bash
-curl -X GET 'https://你的網域/api/external/cards' \
+curl -X GET 'https://你的網域/api/external/cheatsheet' \
+  -H 'Authorization: Bearer mcb_你的金鑰'
+```
+
+### `GET /api/external/card-review` — 卡片健檢
+
+**認證**：API 金鑰
+
+近 12 個月每張卡的消費、回饋、權益價值、年費進度、帳單與淨賺。
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `generatedAt` | datetime | 產生時間 |
+| `from` | date | 統計起日 |
+| `to` | date | 統計迄日 |
+| `totals` | object |  |
+| `cards` | object[] |  |
+
+```json
+{
+  "generatedAt": "2026-11-15T05:00:00.000Z",
+  "from": "2025-11-16",
+  "to": "2026-11-15",
+  "totals": {
+    "spend": 120000,
+    "rewards": 3600,
+    "perkValue": 2000,
+    "fees": 0,
+    "net": 5600
+  },
+  "cards": [
+    {
+      "card": {
+        "id": 1,
+        "name": "玉山 Pi 卡",
+        "issuer": "玉山銀行",
+        "color": "hsl(210,70%,55%)",
+        "imageUrl": null,
+        "network": "jcb",
+        "tierLabel": "JCB 晶緻卡",
+        "lastFour": "1234"
+      },
+      "spend": 120000,
+      "transactionCount": 88,
+      "lastUsedAt": "2026-11-15T05:05:00.000Z",
+      "rewards": 3600,
+      "rewardRate": 3,
+      "topEvents": [
+        {
+          "title": "玉山 Pi 卡 LINE Pay 5%",
+          "value": 3000
+        }
+      ],
+      "perkCount": 2,
+      "perkUses": 2,
+      "perkValue": 2000,
+      "perksWithoutValue": 0,
+      "billing": {
+        "nextClose": "2026-12-05",
+        "daysToClose": 20,
+        "due": "2026-11-20",
+        "daysToDue": 5,
+        "closed": true,
+        "amount": 9800,
+        "openAmount": 4200
+      },
+      "fee": {
+        "fee": 3000,
+        "state": "met",
+        "payable": 0,
+        "periodStart": "2026-03-01",
+        "periodEnd": "2027-02-28",
+        "chargeMonth": "2027-03",
+        "daysLeft": 105,
+        "needAmount": 60000,
+        "needCount": 12,
+        "spent": 84000,
+        "count": 61,
+        "remainingAmount": 0,
+        "remainingCount": 0,
+        "note": null
+      },
+      "net": 5600,
+      "advice": "good"
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
+| 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
+| 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/external/card-review' \
   -H 'Authorization: Bearer mcb_你的金鑰'
 ```
 
@@ -1613,6 +1967,7 @@ curl -X GET 'https://你的網域/api/external/cards' \
 | --- | --- | --- |
 | 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
 | 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
 | 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
 
 **範例**
@@ -1709,6 +2064,7 @@ curl -X GET 'https://你的網域/api/external/events' \
 | --- | --- | --- |
 | 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
 | 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
 | 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
 
 **範例**
@@ -1770,6 +2126,7 @@ curl -X GET 'https://你的網域/api/external/transactions' \
 | --- | --- | --- |
 | 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
 | 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
 | 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
 
 **範例**
@@ -1777,6 +2134,86 @@ curl -X GET 'https://你的網域/api/external/transactions' \
 ```bash
 curl -X GET 'https://你的網域/api/external/points' \
   -H 'Authorization: Bearer mcb_你的金鑰'
+```
+
+## 外部串接：Claude
+
+讓 Claude 以自訂連接器（MCP）連進來，使用 API 金鑰認證。
+
+### `POST /mcp` — MCP 端點（Claude 自訂連接器）
+
+**認證**：API 金鑰
+
+讓 Claude 直接查詢與更新這裡的資料。採 MCP Streamable HTTP，無 session，每個請求回一份 JSON。
+
+**設定**：Claude「自訂 → 連接器」新增自訂連接器，網址填 `https://你的網域/mcp`，在 Request headers 加上 `X-API-Key`，值為 API 金鑰。金鑰不能放在網址。
+
+**金鑰權限決定有哪些工具**：`lists` 只有 list_cards_and_payments；`read` 再加 recommend_card、best_cards_for_usual_shops、get_overview、list_perks、list_campaigns、list_transactions、review_cards、list_points；`full` 再加 add_transaction、save_perks、record_perk_result、update_points。
+
+**Request body**（JSON）
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `jsonrpc` * | string | 固定 2.0 |
+| `id` | integer | 請求編號；通知不帶 |
+| `method` * | string | initialize、ping、tools/list、tools/call |
+| `params` | object | 依 method 而定 |
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "recommend_card",
+    "arguments": {
+      "amount": 1000,
+      "merchant": "全聯"
+    }
+  }
+}
+```
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `jsonrpc` | string | 2.0 |
+| `id` | integer | 請求編號 |
+| `result` | object | 結果 |
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"amount\":1000,\"options\":[…]}"
+      }
+    ],
+    "isError": false
+  }
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 沒有帶 API 金鑰 |
+| 401 | `INVALID_API_KEY` | 金鑰錯誤或已停用 |
+| 403 | `INSUFFICIENT_SCOPE` | 這把金鑰的權限不包含此操作 |
+| 429 | `RATE_LIMITED` | 超過每分鐘請求上限（預設 300 次，見 Retry-After） |
+
+**範例**
+
+```bash
+curl -X POST 'https://你的網域/mcp' \
+  -H 'Authorization: Bearer mcb_你的金鑰' \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"recommend_card","arguments":{"amount":1000,"merchant":"全聯"}}}'
 ```
 
 ## 首頁
@@ -1944,6 +2381,7 @@ curl -X GET 'https://你的網域/api/dashboard/summary' \
 | `cashbackPercent` | number \| null | 回饋 %（0-100，可到小數點後三位） |
 | `cashbackFixed` | number \| null | 固定回饋金額 / 點數（與 % 二擇一，% 優先） |
 | `rewardType` | string | 回饋類型（cash / point / coupon / other） |
+| `pointId` | integer \| null | rewardType 為 point 時，發的是哪一種點數；刷哪張會用它的每點價值比較 |
 | `maxReward` | number \| null | 每週期回饋上限 |
 | `minimumSpend` | number \| null | 門檻金額 |
 | `minimumSpendScope` | string | perTransaction=單筆滿額才算（預設）；cycleTotal=本期累積滿額後整期才有回饋（perTransaction / cycleTotal） |
@@ -1966,6 +2404,7 @@ curl -X GET 'https://你的網域/api/dashboard/summary' \
 | `userId` | integer | 擁有者 |
 | `cards` | CardRef[] |  |
 | `paymentMethods` | PaymentMethodRef[] |  |
+| `point` | object \| null |  |
 | `needsRegistration` | boolean | 需要登錄但尚未登錄 |
 | `timing` | Timing | 伺服器計算的時間資訊，前端直接顯示即可 |
 | `usage` | Usage | 依交易紀錄計算的週期使用量與應得回饋；活動未綁定卡片時為 null |
@@ -2096,6 +2535,7 @@ curl -X GET 'https://你的網域/api/cashback' \
 | `cashbackPercent` | number \| null | 回饋 %（0-100，可到小數點後三位） |
 | `cashbackFixed` | number \| null | 固定回饋金額 / 點數（與 % 二擇一，% 優先） |
 | `rewardType` | string | 回饋類型（cash / point / coupon / other） |
+| `pointId` | integer \| null | rewardType 為 point 時，發的是哪一種點數；刷哪張會用它的每點價值比較 |
 | `maxReward` | number \| null | 每週期回饋上限 |
 | `minimumSpend` | number \| null | 門檻金額 |
 | `minimumSpendScope` | string | perTransaction=單筆滿額才算（預設）；cycleTotal=本期累積滿額後整期才有回饋（perTransaction / cycleTotal） |
@@ -2149,6 +2589,7 @@ curl -X GET 'https://你的網域/api/cashback' \
 | `cashbackPercent` | number \| null | 回饋 %（0-100，可到小數點後三位） |
 | `cashbackFixed` | number \| null | 固定回饋金額 / 點數（與 % 二擇一，% 優先） |
 | `rewardType` | string | 回饋類型（cash / point / coupon / other） |
+| `pointId` | integer \| null | rewardType 為 point 時，發的是哪一種點數；刷哪張會用它的每點價值比較 |
 | `maxReward` | number \| null | 每週期回饋上限 |
 | `minimumSpend` | number \| null | 門檻金額 |
 | `minimumSpendScope` | string | perTransaction=單筆滿額才算（預設）；cycleTotal=本期累積滿額後整期才有回饋（perTransaction / cycleTotal） |
@@ -2171,6 +2612,7 @@ curl -X GET 'https://你的網域/api/cashback' \
 | `userId` | integer | 擁有者 |
 | `cards` | CardRef[] |  |
 | `paymentMethods` | PaymentMethodRef[] |  |
+| `point` | object \| null |  |
 | `needsRegistration` | boolean | 需要登錄但尚未登錄 |
 | `timing` | Timing | 伺服器計算的時間資訊，前端直接顯示即可 |
 | `usage` | Usage | 依交易紀錄計算的週期使用量與應得回饋；活動未綁定卡片時為 null |
@@ -2311,6 +2753,7 @@ curl -X POST 'https://你的網域/api/cashback' \
 | `cashbackPercent` | number \| null | 回饋 %（0-100，可到小數點後三位） |
 | `cashbackFixed` | number \| null | 固定回饋金額 / 點數（與 % 二擇一，% 優先） |
 | `rewardType` | string | 回饋類型（cash / point / coupon / other） |
+| `pointId` | integer \| null | rewardType 為 point 時，發的是哪一種點數；刷哪張會用它的每點價值比較 |
 | `maxReward` | number \| null | 每週期回饋上限 |
 | `minimumSpend` | number \| null | 門檻金額 |
 | `minimumSpendScope` | string | perTransaction=單筆滿額才算（預設）；cycleTotal=本期累積滿額後整期才有回饋（perTransaction / cycleTotal） |
@@ -2333,6 +2776,7 @@ curl -X POST 'https://你的網域/api/cashback' \
 | `userId` | integer | 擁有者 |
 | `cards` | CardRef[] |  |
 | `paymentMethods` | PaymentMethodRef[] |  |
+| `point` | object \| null |  |
 | `needsRegistration` | boolean | 需要登錄但尚未登錄 |
 | `timing` | Timing | 伺服器計算的時間資訊，前端直接顯示即可 |
 | `usage` | Usage | 依交易紀錄計算的週期使用量與應得回饋；活動未綁定卡片時為 null |
@@ -2468,6 +2912,7 @@ curl -X GET 'https://你的網域/api/cashback/1' \
 | `cashbackPercent` | number \| null | 回饋 %（0-100，可到小數點後三位） |
 | `cashbackFixed` | number \| null | 固定回饋金額 / 點數（與 % 二擇一，% 優先） |
 | `rewardType` | string | 回饋類型（cash / point / coupon / other） |
+| `pointId` | integer \| null | rewardType 為 point 時，發的是哪一種點數；刷哪張會用它的每點價值比較 |
 | `maxReward` | number \| null | 每週期回饋上限 |
 | `minimumSpend` | number \| null | 門檻金額 |
 | `minimumSpendScope` | string | perTransaction=單筆滿額才算（預設）；cycleTotal=本期累積滿額後整期才有回饋（perTransaction / cycleTotal） |
@@ -2506,6 +2951,7 @@ curl -X GET 'https://你的網域/api/cashback/1' \
 | `cashbackPercent` | number \| null | 回饋 %（0-100，可到小數點後三位） |
 | `cashbackFixed` | number \| null | 固定回饋金額 / 點數（與 % 二擇一，% 優先） |
 | `rewardType` | string | 回饋類型（cash / point / coupon / other） |
+| `pointId` | integer \| null | rewardType 為 point 時，發的是哪一種點數；刷哪張會用它的每點價值比較 |
 | `maxReward` | number \| null | 每週期回饋上限 |
 | `minimumSpend` | number \| null | 門檻金額 |
 | `minimumSpendScope` | string | perTransaction=單筆滿額才算（預設）；cycleTotal=本期累積滿額後整期才有回饋（perTransaction / cycleTotal） |
@@ -2528,6 +2974,7 @@ curl -X GET 'https://你的網域/api/cashback/1' \
 | `userId` | integer | 擁有者 |
 | `cards` | CardRef[] |  |
 | `paymentMethods` | PaymentMethodRef[] |  |
+| `point` | object \| null |  |
 | `needsRegistration` | boolean | 需要登錄但尚未登錄 |
 | `timing` | Timing | 伺服器計算的時間資訊，前端直接顯示即可 |
 | `usage` | Usage | 依交易紀錄計算的週期使用量與應得回饋；活動未綁定卡片時為 null |
@@ -2724,6 +3171,7 @@ curl -X DELETE 'https://你的網域/api/cashback/1' \
 | `cashbackPercent` | number \| null | 回饋 %（0-100，可到小數點後三位） |
 | `cashbackFixed` | number \| null | 固定回饋金額 / 點數（與 % 二擇一，% 優先） |
 | `rewardType` | string | 回饋類型（cash / point / coupon / other） |
+| `pointId` | integer \| null | rewardType 為 point 時，發的是哪一種點數；刷哪張會用它的每點價值比較 |
 | `maxReward` | number \| null | 每週期回饋上限 |
 | `minimumSpend` | number \| null | 門檻金額 |
 | `minimumSpendScope` | string | perTransaction=單筆滿額才算（預設）；cycleTotal=本期累積滿額後整期才有回饋（perTransaction / cycleTotal） |
@@ -2746,6 +3194,7 @@ curl -X DELETE 'https://你的網域/api/cashback/1' \
 | `userId` | integer | 擁有者 |
 | `cards` | CardRef[] |  |
 | `paymentMethods` | PaymentMethodRef[] |  |
+| `point` | object \| null |  |
 | `needsRegistration` | boolean | 需要登錄但尚未登錄 |
 | `timing` | Timing | 伺服器計算的時間資訊，前端直接顯示即可 |
 | `usage` | Usage | 依交易紀錄計算的週期使用量與應得回饋；活動未綁定卡片時為 null |
@@ -2896,6 +3345,7 @@ curl -X POST 'https://你的網域/api/cashback/1/duplicate' \
 | `cashbackPercent` | number \| null | 回饋 %（0-100，可到小數點後三位） |
 | `cashbackFixed` | number \| null | 固定回饋金額 / 點數（與 % 二擇一，% 優先） |
 | `rewardType` | string | 回饋類型（cash / point / coupon / other） |
+| `pointId` | integer \| null | rewardType 為 point 時，發的是哪一種點數；刷哪張會用它的每點價值比較 |
 | `maxReward` | number \| null | 每週期回饋上限 |
 | `minimumSpend` | number \| null | 門檻金額 |
 | `minimumSpendScope` | string | perTransaction=單筆滿額才算（預設）；cycleTotal=本期累積滿額後整期才有回饋（perTransaction / cycleTotal） |
@@ -2918,6 +3368,7 @@ curl -X POST 'https://你的網域/api/cashback/1/duplicate' \
 | `userId` | integer | 擁有者 |
 | `cards` | CardRef[] |  |
 | `paymentMethods` | PaymentMethodRef[] |  |
+| `point` | object \| null |  |
 | `needsRegistration` | boolean | 需要登錄但尚未登錄 |
 | `timing` | Timing | 伺服器計算的時間資訊，前端直接顯示即可 |
 | `usage` | Usage | 依交易紀錄計算的週期使用量與應得回饋；活動未綁定卡片時為 null |
@@ -3057,6 +3508,7 @@ curl -X PUT 'https://你的網域/api/cashback/1/registration' \
 | `at` | datetime | 以哪個時間點計算 |
 | `consideredEvents` | integer | 納入評估的進行中活動數 |
 | `options` | object[] |  |
+| `split` | object \| null | 拆成幾筆付更划算時（多拿 10 元以上）才有；部分活動不允許拆單 |
 | `perks` | object[] |  |
 
 ```json
@@ -3082,6 +3534,7 @@ curl -X PUT 'https://你的網域/api/cashback/1/registration' \
         "imageUrl": null
       },
       "totalReward": 30,
+      "totalValue": 30,
       "effectiveRate": 3,
       "contributions": [
         {
@@ -3114,6 +3567,7 @@ curl -X PUT 'https://你的網域/api/cashback/1/registration' \
       "paymentMethodId": null,
       "paymentMethod": null,
       "totalReward": 5,
+      "totalValue": 5,
       "effectiveRate": 0.5,
       "contributions": [
         {
@@ -3142,7 +3596,9 @@ curl -X PUT 'https://你的網域/api/cashback/1/registration' \
         }
       ]
     }
-  ]
+  ],
+  "split": null,
+  "perks": []
 }
 ```
 
@@ -3160,9 +3616,184 @@ curl -X GET 'https://你的網域/api/cashback/recommend?amount=1000' \
   -H 'Cookie: session=<登入後的 session cookie>'
 ```
 
+### `GET /api/cashback/cheatsheet` — 常去的店刷哪張
+
+**認證**：登入 Session
+
+同外部 API `/api/external/cheatsheet`，但 card / paymentMethod 為物件。
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `generatedAt` | datetime | 產生時間 |
+| `days` | integer | 往回看幾天 |
+| `merchants` | object[] |  |
+
+```json
+{
+  "generatedAt": "2026-11-15T05:00:00.000Z",
+  "days": 180,
+  "merchants": [
+    {
+      "merchant": "全聯",
+      "count": 14,
+      "totalAmount": 9800,
+      "typicalAmount": 680,
+      "usual": {
+        "cardId": 1,
+        "card": {
+          "id": 1,
+          "name": "玉山 Pi 卡",
+          "imageUrl": null,
+          "color": null,
+          "network": "jcb"
+        },
+        "paymentMethodId": null,
+        "paymentMethod": null,
+        "value": 0
+      },
+      "best": {
+        "cardId": 1,
+        "card": {
+          "id": 1,
+          "name": "玉山 Pi 卡",
+          "imageUrl": null,
+          "color": null,
+          "network": "jcb"
+        },
+        "paymentMethodId": 3,
+        "paymentMethod": {
+          "id": 3,
+          "name": "LINE Pay",
+          "imageUrl": null,
+          "color": null
+        },
+        "value": 34,
+        "effectiveRate": 5,
+        "titles": [
+          "玉山 Pi 卡 LINE Pay 5%"
+        ],
+        "needsRegistration": false
+      },
+      "alreadyBest": false
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/cashback/cheatsheet' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
+
 ## 回饋核對
 
 應得回饋 vs 實際入帳（Session）。
+
+### `GET /api/cashback/missed` — 漏拿檢討
+
+**認證**：登入 Session
+
+把整個月的交易依時間順序重算，每筆改用當下最佳的刷法，與實際拿到的回饋比較；活動上限不會重複計算。
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `month` | query | string | 月份 YYYY-MM（預設本月） |
+| `switch` | query | string | card=只換卡片、支付方式不變（預設）；any=支付方式也可以換（card / any） |
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `month` | string | 月份 |
+| `from` | date | 起日 |
+| `to` | date | 迄日 |
+| `transactionCount` | integer | 交易筆數 |
+| `earned` | number | 實際回饋（元） |
+| `possible` | number | 每筆都用當下最佳刷法可拿 |
+| `missed` | number | 少拿 |
+| `items` | object[] |  |
+
+```json
+{
+  "month": "2026-10",
+  "from": "2026-10-01",
+  "to": "2026-10-31",
+  "transactionCount": 27,
+  "earned": 412,
+  "possible": 520,
+  "missed": 108,
+  "items": [
+    {
+      "transactionId": 498,
+      "transactionAt": "2026-10-12T04:10:00.000Z",
+      "amount": 680,
+      "note": "全聯 信義店",
+      "used": {
+        "cardId": 1,
+        "card": {
+          "id": 1,
+          "name": "玉山 Pi 卡",
+          "imageUrl": null,
+          "color": null,
+          "network": "jcb"
+        },
+        "paymentMethodId": null,
+        "paymentMethod": null,
+        "value": 0
+      },
+      "better": {
+        "cardId": 1,
+        "card": {
+          "id": 1,
+          "name": "玉山 Pi 卡",
+          "imageUrl": null,
+          "color": null,
+          "network": "jcb"
+        },
+        "paymentMethodId": 3,
+        "paymentMethod": {
+          "id": 3,
+          "name": "LINE Pay",
+          "imageUrl": null,
+          "color": null
+        },
+        "value": 34,
+        "titles": [
+          "玉山 Pi 卡 LINE Pay 5%"
+        ],
+        "needsRegistration": false
+      },
+      "missed": 34
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 400 | `INVALID_MONTH` | 月份格式錯誤 |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/cashback/missed' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
 
 ### `GET /api/cashback/rewards-audit` — 回饋核對（應得 vs 實際入帳）
 
@@ -3415,6 +4046,7 @@ curl -X GET 'https://你的網域/api/cashback/receipts' \
 | `receivedDate` | date | 入帳日（預設今天） |
 | `expectedAmount` | number \| null | 應得回饋；省略時系統依期間自動計算並存為快照 |
 | `note` | string \| null | 備註 |
+| `addToPoint` | boolean | true=同時加進活動設定的點數（新增一筆 earn 紀錄）、false=取消；省略時維持原狀，改金額會一起更新 |
 
 ```json
 {
@@ -3440,6 +4072,7 @@ curl -X GET 'https://你的網域/api/cashback/receipts' \
 | `difference` | number \| null | 實際 − 應得；負數代表少給 |
 | `receivedDate` | date | 入帳日 |
 | `note` | string \| null | 備註 |
+| `addedToPoint` | boolean | 是否已同時加進活動設定的點數餘額 |
 
 ```json
 {
@@ -3462,6 +4095,7 @@ curl -X GET 'https://你的網域/api/cashback/receipts' \
 | --- | --- | --- |
 | 400 | `RECEIVED_AMOUNT_REQUIRED` | 沒有實際入帳金額 |
 | 400 | `DATE_RANGE_INVALID` | 迄日早於起日 |
+| 400 | `POINT_NOT_LINKED` | addToPoint 但活動沒有設定點數 |
 | 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
 | 404 | `NOT_FOUND` | 找不到此回饋活動 |
 
@@ -3497,6 +4131,7 @@ curl -X POST 'https://你的網域/api/cashback/1/receipts' \
 | `receivedDate` | date | 入帳日（預設今天） |
 | `expectedAmount` | number \| null | 應得回饋；省略時系統依期間自動計算並存為快照 |
 | `note` | string \| null | 備註 |
+| `addToPoint` | boolean | true=同時加進活動設定的點數（新增一筆 earn 紀錄）、false=取消；省略時維持原狀，改金額會一起更新 |
 
 ```json
 {
@@ -3518,6 +4153,7 @@ curl -X POST 'https://你的網域/api/cashback/1/receipts' \
 | `difference` | number \| null | 實際 − 應得；負數代表少給 |
 | `receivedDate` | date | 入帳日 |
 | `note` | string \| null | 備註 |
+| `addedToPoint` | boolean | 是否已同時加進活動設定的點數餘額 |
 
 ```json
 {
@@ -4232,6 +4868,7 @@ curl -X DELETE 'https://你的網域/api/transactions/1' \
 | `id` | integer | 金鑰 ID |
 | `name` | string | 名稱 |
 | `keyMask` | string | 遮罩後的金鑰（頭尾片段） |
+| `scope` | string | full=讀取與回報、read=只能讀取、lists=只能讀卡片與支付清單（full / read / lists） |
 | `isActive` | boolean | 是否啟用 |
 | `lastUsedAt` | datetime \| null | 最後使用時間 |
 | `createdAt` | datetime | 建立時間 |
@@ -4242,6 +4879,7 @@ curl -X DELETE 'https://你的網域/api/transactions/1' \
     "id": 1,
     "name": "記帳 App",
     "keyMask": "mcb_…x9Zk",
+    "scope": "full",
     "isActive": true,
     "lastUsedAt": "2026-11-15T05:05:01.000Z",
     "createdAt": "2026-10-01T00:00:00.000Z"
@@ -4266,17 +4904,19 @@ curl -X GET 'https://你的網域/api/transactions/api-keys' \
 
 **認證**：登入 Session
 
-**明碼 token 只會在這次回應出現一次**，之後只存 SHA-256 雜湊，無法再查看。外部串接（/api/ingest/*、/api/external/*）都用這把金鑰。
+**明碼 token 只會在這次回應出現一次**，之後只存 SHA-256 雜湊，無法再查看。外部串接（/api/ingest/*、/api/external/*、/mcp）都用這把金鑰；`scope` 省略時為 full。
 
 **Request body**（JSON）
 
 | 欄位 | 型別 | 說明 |
 | --- | --- | --- |
 | `name` * | string | 名稱（最多 120 字） |
+| `scope` | string | full=讀取與回報、read=只能讀取、lists=只能讀卡片與支付清單（full / read / lists） |
 
 ```json
 {
-  "name": "記帳 App"
+  "name": "記帳 App",
+  "scope": "full"
 }
 ```
 
@@ -4287,6 +4927,7 @@ curl -X GET 'https://你的網域/api/transactions/api-keys' \
 | `id` | integer | 金鑰 ID |
 | `name` | string | 名稱 |
 | `keyMask` | string | 遮罩後的金鑰（頭尾片段） |
+| `scope` | string | full=讀取與回報、read=只能讀取、lists=只能讀卡片與支付清單（full / read / lists） |
 | `isActive` | boolean | 是否啟用 |
 | `lastUsedAt` | datetime \| null | 最後使用時間 |
 | `createdAt` | datetime | 建立時間 |
@@ -4297,6 +4938,7 @@ curl -X GET 'https://你的網域/api/transactions/api-keys' \
   "id": 2,
   "name": "記帳 App",
   "keyMask": "mcb_…x9Zk",
+  "scope": "full",
   "isActive": true,
   "lastUsedAt": null,
   "createdAt": "2026-11-15T05:00:00.000Z",
@@ -4310,6 +4952,7 @@ curl -X GET 'https://你的網域/api/transactions/api-keys' \
 | --- | --- | --- |
 | 400 | `NAME_REQUIRED` | 沒有名稱 |
 | 400 | `NAME_TOO_LONG` | 名稱過長 |
+| 400 | `INVALID_SCOPE` | scope 不是 full / read / lists |
 | 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
 
 **範例**
@@ -4318,10 +4961,10 @@ curl -X GET 'https://你的網域/api/transactions/api-keys' \
 curl -X POST 'https://你的網域/api/transactions/api-keys' \
   -H 'Cookie: session=<登入後的 session cookie>' \
   -H 'Content-Type: application/json' \
-  -d '{"name":"記帳 App"}'
+  -d '{"name":"記帳 App","scope":"full"}'
 ```
 
-### `PUT /api/transactions/api-keys/{keyId}` — 改名 / 啟用 / 停用金鑰
+### `PUT /api/transactions/api-keys/{keyId}` — 改名 / 改權限 / 啟用 / 停用金鑰
 
 **認證**：登入 Session
 
@@ -4336,6 +4979,7 @@ curl -X POST 'https://你的網域/api/transactions/api-keys' \
 | 欄位 | 型別 | 說明 |
 | --- | --- | --- |
 | `name` | string | 新名稱 |
+| `scope` | string | full=讀取與回報、read=只能讀取、lists=只能讀卡片與支付清單（full / read / lists） |
 | `isActive` | boolean | 啟用狀態 |
 
 ```json
@@ -4351,6 +4995,7 @@ curl -X POST 'https://你的網域/api/transactions/api-keys' \
 | `id` | integer | 金鑰 ID |
 | `name` | string | 名稱 |
 | `keyMask` | string | 遮罩後的金鑰（頭尾片段） |
+| `scope` | string | full=讀取與回報、read=只能讀取、lists=只能讀卡片與支付清單（full / read / lists） |
 | `isActive` | boolean | 是否啟用 |
 | `lastUsedAt` | datetime \| null | 最後使用時間 |
 | `createdAt` | datetime | 建立時間 |
@@ -4360,6 +5005,7 @@ curl -X POST 'https://你的網域/api/transactions/api-keys' \
   "id": 2,
   "name": "記帳 App",
   "keyMask": "mcb_…x9Zk",
+  "scope": "full",
   "isActive": false,
   "lastUsedAt": null,
   "createdAt": "2026-11-15T05:00:00.000Z"
@@ -4370,6 +5016,7 @@ curl -X POST 'https://你的網域/api/transactions/api-keys' \
 
 | HTTP | error | 說明 |
 | --- | --- | --- |
+| 400 | `INVALID_SCOPE` | scope 不是 full / read / lists |
 | 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
 | 404 | `NOT_FOUND` | 找不到此金鑰 |
 
@@ -5829,7 +6476,7 @@ curl -X GET 'https://你的網域/api/expiries/alerts' \
 
 **認證**：登入 Session
 
-不含完整卡號（需另呼叫 /pan）。
+不含完整卡號（需另呼叫 /pan），包含停用的。**也可用 API 金鑰呼叫**（任何權限）；給外部工具建議改用 `/api/external/lists`，欄位較精簡、支援 304。
 
 **回應 200**
 
@@ -5853,6 +6500,14 @@ curl -X GET 'https://你的網域/api/expiries/alerts' \
 | `perkCount` | integer | 綁定此卡的權益數（列表時提供） |
 | `perkOfferCount` | integer | 內建目錄中符合此卡等級、還沒加入的權益數（列表時提供） |
 | `tierSuggestion` | TierSuggestion | 從卡片名稱或別名判斷出的等級 |
+| `archivedAt` | datetime \| null | 停用時間；null=使用中。停用的卡不會出現在建議、選單與清單 API，紀錄都保留 |
+| `statementDay` | integer \| null | 每月結帳日（1-31；大於當月天數時取月底） |
+| `dueDay` | integer \| null | 每月繳款日（1-31） |
+| `annualFee` | number \| null | 年費（元）；0=免年費、null=未填 |
+| `feeMonth` | integer \| null | 幾月收年費（1-12）；null 時以日曆年計算 |
+| `feeWaiveAmount` | number \| null | 一年刷滿多少免年費 |
+| `feeWaiveCount` | integer \| null | 一年刷滿幾筆免年費（與金額擇一達成） |
+| `feeWaiveNote` | string \| null | 其他免年費條件 |
 
 ```json
 [
@@ -5913,6 +6568,14 @@ curl -X GET 'https://你的網域/api/tags/cards' \
 | `note` | string | 備註 |
 | `image` | file | 卡面圖片檔（multipart，最大 4MB） |
 | `removeImage` | boolean | true=移除圖片 |
+| `archived` | boolean | true=停用、false=恢復使用（只用於修改） |
+| `statementDay` | integer | 結帳日 1-31 |
+| `dueDay` | integer | 繳款日 1-31 |
+| `annualFee` | number | 年費 |
+| `feeMonth` | integer | 幾月收年費 1-12 |
+| `feeWaiveAmount` | number | 刷滿多少免年費 |
+| `feeWaiveCount` | integer | 刷滿幾筆免年費 |
+| `feeWaiveNote` | string | 其他免年費條件 |
 
 ```json
 {
@@ -5947,6 +6610,14 @@ curl -X GET 'https://你的網域/api/tags/cards' \
 | `perkCount` | integer | 綁定此卡的權益數（列表時提供） |
 | `perkOfferCount` | integer | 內建目錄中符合此卡等級、還沒加入的權益數（列表時提供） |
 | `tierSuggestion` | TierSuggestion | 從卡片名稱或別名判斷出的等級 |
+| `archivedAt` | datetime \| null | 停用時間；null=使用中。停用的卡不會出現在建議、選單與清單 API，紀錄都保留 |
+| `statementDay` | integer \| null | 每月結帳日（1-31；大於當月天數時取月底） |
+| `dueDay` | integer \| null | 每月繳款日（1-31） |
+| `annualFee` | number \| null | 年費（元）；0=免年費、null=未填 |
+| `feeMonth` | integer \| null | 幾月收年費（1-12）；null 時以日曆年計算 |
+| `feeWaiveAmount` | number \| null | 一年刷滿多少免年費 |
+| `feeWaiveCount` | integer \| null | 一年刷滿幾筆免年費（與金額擇一達成） |
+| `feeWaiveNote` | string \| null | 其他免年費條件 |
 
 ```json
 {
@@ -6014,6 +6685,14 @@ curl -X POST 'https://你的網域/api/tags/cards' \
 | `note` | string | 備註 |
 | `image` | file | 卡面圖片檔（multipart，最大 4MB） |
 | `removeImage` | boolean | true=移除圖片 |
+| `archived` | boolean | true=停用、false=恢復使用（只用於修改） |
+| `statementDay` | integer | 結帳日 1-31 |
+| `dueDay` | integer | 繳款日 1-31 |
+| `annualFee` | number | 年費 |
+| `feeMonth` | integer | 幾月收年費 1-12 |
+| `feeWaiveAmount` | number | 刷滿多少免年費 |
+| `feeWaiveCount` | integer | 刷滿幾筆免年費 |
+| `feeWaiveNote` | string | 其他免年費條件 |
 
 ```json
 {
@@ -6043,6 +6722,14 @@ curl -X POST 'https://你的網域/api/tags/cards' \
 | `perkCount` | integer | 綁定此卡的權益數（列表時提供） |
 | `perkOfferCount` | integer | 內建目錄中符合此卡等級、還沒加入的權益數（列表時提供） |
 | `tierSuggestion` | TierSuggestion | 從卡片名稱或別名判斷出的等級 |
+| `archivedAt` | datetime \| null | 停用時間；null=使用中。停用的卡不會出現在建議、選單與清單 API，紀錄都保留 |
+| `statementDay` | integer \| null | 每月結帳日（1-31；大於當月天數時取月底） |
+| `dueDay` | integer \| null | 每月繳款日（1-31） |
+| `annualFee` | number \| null | 年費（元）；0=免年費、null=未填 |
+| `feeMonth` | integer \| null | 幾月收年費（1-12）；null 時以日曆年計算 |
+| `feeWaiveAmount` | number \| null | 一年刷滿多少免年費 |
+| `feeWaiveCount` | integer \| null | 一年刷滿幾筆免年費（與金額擇一達成） |
+| `feeWaiveNote` | string \| null | 其他免年費條件 |
 
 ```json
 {
@@ -6166,6 +6853,8 @@ curl -X GET 'https://你的網域/api/tags/cards/1/pan' \
 
 **認證**：登入 Session
 
+包含停用的。**也可用 API 金鑰呼叫**（任何權限）。
+
 **回應 200**
 
 | 欄位 | 型別 | 說明 |
@@ -6176,6 +6865,7 @@ curl -X GET 'https://你的網域/api/tags/cards/1/pan' \
 | `color` | string \| null | 代表色 |
 | `aliases` | string \| null | 別名（換行分隔） |
 | `note` | string \| null | 備註 |
+| `archivedAt` | datetime \| null | 停用時間；null=使用中 |
 | `transactionCount` | integer | 使用此支付方式的交易筆數（列表時提供） |
 | `eventCount` | integer | 綁定此支付方式的活動數（列表時提供） |
 
@@ -6220,6 +6910,7 @@ curl -X GET 'https://你的網域/api/tags/payment-methods' \
 | `note` | string | 備註 |
 | `image` | file | 圖片檔（multipart，最大 4MB） |
 | `removeImage` | boolean | true=移除圖片 |
+| `archived` | boolean | true=停用、false=恢復使用（只用於修改） |
 
 ```json
 {
@@ -6238,6 +6929,7 @@ curl -X GET 'https://你的網域/api/tags/payment-methods' \
 | `color` | string \| null | 代表色 |
 | `aliases` | string \| null | 別名（換行分隔） |
 | `note` | string \| null | 備註 |
+| `archivedAt` | datetime \| null | 停用時間；null=使用中 |
 | `transactionCount` | integer | 使用此支付方式的交易筆數（列表時提供） |
 | `eventCount` | integer | 綁定此支付方式的活動數（列表時提供） |
 
@@ -6290,6 +6982,7 @@ curl -X POST 'https://你的網域/api/tags/payment-methods' \
 | `note` | string | 備註 |
 | `image` | file | 圖片檔（multipart，最大 4MB） |
 | `removeImage` | boolean | true=移除圖片 |
+| `archived` | boolean | true=停用、false=恢復使用（只用於修改） |
 
 ```json
 {
@@ -6307,6 +7000,7 @@ curl -X POST 'https://你的網域/api/tags/payment-methods' \
 | `color` | string \| null | 代表色 |
 | `aliases` | string \| null | 別名（換行分隔） |
 | `note` | string \| null | 備註 |
+| `archivedAt` | datetime \| null | 停用時間；null=使用中 |
 | `transactionCount` | integer | 使用此支付方式的交易筆數（列表時提供） |
 | `eventCount` | integer | 綁定此支付方式的活動數（列表時提供） |
 
@@ -6375,6 +7069,106 @@ curl -X PUT 'https://你的網域/api/tags/payment-methods/1' \
 
 ```bash
 curl -X DELETE 'https://你的網域/api/tags/payment-methods/1' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
+
+### `GET /api/tags/cards/review` — 卡片健檢
+
+**認證**：登入 Session
+
+近 12 個月每張使用中的信用卡 / 簽帳卡：消費、回饋、權益價值、年費進度、帳單與淨賺。
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `generatedAt` | datetime | 產生時間 |
+| `from` | date | 統計起日 |
+| `to` | date | 統計迄日 |
+| `totals` | object |  |
+| `cards` | object[] |  |
+
+```json
+{
+  "generatedAt": "2026-11-15T05:00:00.000Z",
+  "from": "2025-11-16",
+  "to": "2026-11-15",
+  "totals": {
+    "spend": 120000,
+    "rewards": 3600,
+    "perkValue": 2000,
+    "fees": 0,
+    "net": 5600
+  },
+  "cards": [
+    {
+      "card": {
+        "id": 1,
+        "name": "玉山 Pi 卡",
+        "issuer": "玉山銀行",
+        "color": "hsl(210,70%,55%)",
+        "imageUrl": null,
+        "network": "jcb",
+        "tierLabel": "JCB 晶緻卡",
+        "lastFour": "1234"
+      },
+      "spend": 120000,
+      "transactionCount": 88,
+      "lastUsedAt": "2026-11-15T05:05:00.000Z",
+      "rewards": 3600,
+      "rewardRate": 3,
+      "topEvents": [
+        {
+          "title": "玉山 Pi 卡 LINE Pay 5%",
+          "value": 3000
+        }
+      ],
+      "perkCount": 2,
+      "perkUses": 2,
+      "perkValue": 2000,
+      "perksWithoutValue": 0,
+      "billing": {
+        "nextClose": "2026-12-05",
+        "daysToClose": 20,
+        "due": "2026-11-20",
+        "daysToDue": 5,
+        "closed": true,
+        "amount": 9800,
+        "openAmount": 4200
+      },
+      "fee": {
+        "fee": 3000,
+        "state": "met",
+        "payable": 0,
+        "periodStart": "2026-03-01",
+        "periodEnd": "2027-02-28",
+        "chargeMonth": "2027-03",
+        "daysLeft": 105,
+        "needAmount": 60000,
+        "needCount": 12,
+        "spent": 84000,
+        "count": 61,
+        "remainingAmount": 0,
+        "remainingCount": 0,
+        "note": null
+      },
+      "net": 5600,
+      "advice": "good"
+    }
+  ]
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/tags/cards/review' \
   -H 'Cookie: session=<登入後的 session cookie>'
 ```
 
@@ -6612,6 +7406,7 @@ curl -X GET 'https://你的網域/api/perks' \
 | `verifiedAt` | date \| null | 內容查核日 |
 | `keywords` | string | 商家關鍵字（換行或逗號分隔） |
 | `note` | string | 備註 |
+| `valuePerUse` | number \| null | 每用一次約值多少元 |
 | `cardIds` | integer[] |  |
 
 ```json
@@ -6668,7 +7463,7 @@ curl -X GET 'https://你的網域/api/perks' \
 | `exhausted` | boolean | 目前週期的次數是否已用完 |
 | `spendRule` | object[] |  |
 | `spendText` | string \| null | 消費門檻說明 |
-| `spend` | object \| null | 依交易紀錄與曆月估算；銀行以帳單週期認定 |
+| `spend` | object \| null | 依交易紀錄估算；卡片有設結帳日時以帳單月份計算 |
 | `useByRule` | string \| null | month_end=搶到後當月底前要用完（month_end） |
 | `startDate` | date \| null | 開始日 |
 | `endDate` | date \| null | 結束日 |
@@ -6681,6 +7476,7 @@ curl -X GET 'https://你的網域/api/perks' \
 | `verifiedAt` | date \| null | 內容查核日 |
 | `keywords` | string \| null | 商家關鍵字（換行分隔） |
 | `note` | string \| null | 備註 |
+| `valuePerUse` | number \| null | 每用一次約值多少元，用於卡片健檢 |
 | `claims` | PerkClaim[] |  |
 
 ```json
@@ -7161,7 +7957,7 @@ curl -X GET 'https://你的網域/api/calendar/perks/1.ics'
 | `exhausted` | boolean | 目前週期的次數是否已用完 |
 | `spendRule` | object[] |  |
 | `spendText` | string \| null | 消費門檻說明 |
-| `spend` | object \| null | 依交易紀錄與曆月估算；銀行以帳單週期認定 |
+| `spend` | object \| null | 依交易紀錄估算；卡片有設結帳日時以帳單月份計算 |
 | `useByRule` | string \| null | month_end=搶到後當月底前要用完（month_end） |
 | `startDate` | date \| null | 開始日 |
 | `endDate` | date \| null | 結束日 |
@@ -7174,6 +7970,7 @@ curl -X GET 'https://你的網域/api/calendar/perks/1.ics'
 | `verifiedAt` | date \| null | 內容查核日 |
 | `keywords` | string \| null | 商家關鍵字（換行分隔） |
 | `note` | string \| null | 備註 |
+| `valuePerUse` | number \| null | 每用一次約值多少元，用於卡片健檢 |
 | `claims` | PerkClaim[] |  |
 
 ```json
@@ -7319,6 +8116,7 @@ curl -X GET 'https://你的網域/api/perks/1' \
 | `verifiedAt` | date \| null | 內容查核日 |
 | `keywords` | string | 商家關鍵字（換行或逗號分隔） |
 | `note` | string | 備註 |
+| `valuePerUse` | number \| null | 每用一次約值多少元 |
 | `cardIds` | integer[] |  |
 
 ```json
@@ -7352,7 +8150,7 @@ curl -X GET 'https://你的網域/api/perks/1' \
 | `exhausted` | boolean | 目前週期的次數是否已用完 |
 | `spendRule` | object[] |  |
 | `spendText` | string \| null | 消費門檻說明 |
-| `spend` | object \| null | 依交易紀錄與曆月估算；銀行以帳單週期認定 |
+| `spend` | object \| null | 依交易紀錄估算；卡片有設結帳日時以帳單月份計算 |
 | `useByRule` | string \| null | month_end=搶到後當月底前要用完（month_end） |
 | `startDate` | date \| null | 開始日 |
 | `endDate` | date \| null | 結束日 |
@@ -7365,6 +8163,7 @@ curl -X GET 'https://你的網域/api/perks/1' \
 | `verifiedAt` | date \| null | 內容查核日 |
 | `keywords` | string \| null | 商家關鍵字（換行分隔） |
 | `note` | string \| null | 備註 |
+| `valuePerUse` | number \| null | 每用一次約值多少元，用於卡片健檢 |
 | `claims` | PerkClaim[] |  |
 
 ```json
@@ -7570,7 +8369,7 @@ curl -X DELETE 'https://你的網域/api/perks/1' \
 | `exhausted` | boolean | 目前週期的次數是否已用完 |
 | `spendRule` | object[] |  |
 | `spendText` | string \| null | 消費門檻說明 |
-| `spend` | object \| null | 依交易紀錄與曆月估算；銀行以帳單週期認定 |
+| `spend` | object \| null | 依交易紀錄估算；卡片有設結帳日時以帳單月份計算 |
 | `useByRule` | string \| null | month_end=搶到後當月底前要用完（month_end） |
 | `startDate` | date \| null | 開始日 |
 | `endDate` | date \| null | 結束日 |
@@ -7583,6 +8382,7 @@ curl -X DELETE 'https://你的網域/api/perks/1' \
 | `verifiedAt` | date \| null | 內容查核日 |
 | `keywords` | string \| null | 商家關鍵字（換行分隔） |
 | `note` | string \| null | 備註 |
+| `valuePerUse` | number \| null | 每用一次約值多少元，用於卡片健檢 |
 | `claims` | PerkClaim[] |  |
 
 ```json
@@ -7747,7 +8547,7 @@ curl -X POST 'https://你的網域/api/perks/1/claims' \
 | `exhausted` | boolean | 目前週期的次數是否已用完 |
 | `spendRule` | object[] |  |
 | `spendText` | string \| null | 消費門檻說明 |
-| `spend` | object \| null | 依交易紀錄與曆月估算；銀行以帳單週期認定 |
+| `spend` | object \| null | 依交易紀錄估算；卡片有設結帳日時以帳單月份計算 |
 | `useByRule` | string \| null | month_end=搶到後當月底前要用完（month_end） |
 | `startDate` | date \| null | 開始日 |
 | `endDate` | date \| null | 結束日 |
@@ -7760,6 +8560,7 @@ curl -X POST 'https://你的網域/api/perks/1/claims' \
 | `verifiedAt` | date \| null | 內容查核日 |
 | `keywords` | string \| null | 商家關鍵字（換行分隔） |
 | `note` | string \| null | 備註 |
+| `valuePerUse` | number \| null | 每用一次約值多少元，用於卡片健檢 |
 | `claims` | PerkClaim[] |  |
 
 ```json
@@ -7905,7 +8706,7 @@ curl -X PUT 'https://你的網域/api/perks/1/claims/1' \
 | `exhausted` | boolean | 目前週期的次數是否已用完 |
 | `spendRule` | object[] |  |
 | `spendText` | string \| null | 消費門檻說明 |
-| `spend` | object \| null | 依交易紀錄與曆月估算；銀行以帳單週期認定 |
+| `spend` | object \| null | 依交易紀錄估算；卡片有設結帳日時以帳單月份計算 |
 | `useByRule` | string \| null | month_end=搶到後當月底前要用完（month_end） |
 | `startDate` | date \| null | 開始日 |
 | `endDate` | date \| null | 結束日 |
@@ -7918,6 +8719,7 @@ curl -X PUT 'https://你的網域/api/perks/1/claims/1' \
 | `verifiedAt` | date \| null | 內容查核日 |
 | `keywords` | string \| null | 商家關鍵字（換行分隔） |
 | `note` | string \| null | 備註 |
+| `valuePerUse` | number \| null | 每用一次約值多少元，用於卡片健檢 |
 | `claims` | PerkClaim[] |  |
 
 ```json
@@ -8456,6 +9258,98 @@ curl -X PUT 'https://你的網域/api/ai/keys/1' \
 
 ```bash
 curl -X DELETE 'https://你的網域/api/ai/keys/1' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
+
+## 匯出
+
+下載自己的資料（Session）。
+
+### `GET /api/export/transactions.csv` — 匯出交易 CSV
+
+**認證**：登入 Session
+
+篩選條件同交易列表，最多 50,000 筆；UTF-8（含 BOM），附每筆估計回饋與適用活動。
+
+**參數**
+
+| 名稱 | 位置 | 型別 | 說明 |
+| --- | --- | --- | --- |
+| `q` | query | string | 關鍵字（比對備註、卡片名稱、支付方式名稱） |
+| `cardId` | query | integer | 卡片 ID |
+| `paymentMethodId` | query | string | 支付方式 ID；none=未使用電子支付 |
+| `from` | query | datetime | 交易時間起（ISO 8601，含） |
+| `to` | query | datetime | 交易時間迄（ISO 8601，含） |
+| `minAmount` | query | number | 金額下限 |
+| `maxAmount` | query | number | 金額上限 |
+| `source` | query | string | 來源（api / manual） |
+
+**回應 200**
+
+```json
+時間,卡片,末四碼,支付方式,金額,…
+2026-11-15 13:05,玉山 Pi 卡,1234,LINE Pay,1280,…
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/export/transactions.csv' \
+  -H 'Cookie: session=<登入後的 session cookie>'
+```
+
+### `GET /api/export/backup.json` — 匯出完整備份
+
+**認證**：登入 Session
+
+卡片、支付方式、活動、交易、入帳、點數與權益。不含完整卡號、API 金鑰與 Gemini 金鑰。
+
+**回應 200**
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `app` | string | MyCashback |
+| `format` | integer | 格式版本 |
+| `exportedAt` | datetime | 匯出時間 |
+| `cards` | object[] |  |
+| `paymentMethods` | object[] |  |
+| `events` | object[] |  |
+| `transactions` | object[] |  |
+| `receipts` | object[] |  |
+| `points` | object[] |  |
+| `perks` | object[] |  |
+
+```json
+{
+  "app": "MyCashback",
+  "format": 1,
+  "exportedAt": "2026-11-15T05:00:00.000Z",
+  "cards": [],
+  "paymentMethods": [],
+  "events": [],
+  "transactions": [],
+  "receipts": [],
+  "points": [],
+  "perks": []
+}
+```
+
+**錯誤**
+
+| HTTP | error | 說明 |
+| --- | --- | --- |
+| 401 | `UNAUTHORIZED` | 未登入或 Session 過期（請重新登入） |
+
+**範例**
+
+```bash
+curl -X GET 'https://你的網域/api/export/backup.json' \
   -H 'Cookie: session=<登入後的 session cookie>'
 ```
 

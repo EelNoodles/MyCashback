@@ -43,7 +43,7 @@ const toOpenApi = (p) => p.replace(/:([A-Za-z]+)/g, '{$1}');
 test('every Express route is documented in the OpenAPI spec', () => {
   const app = require('../../app').createApp({ auth: H.stubAuth, optionalAuth: (q, r, n) => n(), quiet: true });
   const routes = collectRoutes(app._router.stack)
-    .filter((r) => r.path.startsWith('/api') || r.path.startsWith('/auth') || ['/healthz', '/manifest.webmanifest', '/firebase-messaging-sw.js', '/sw.js'].includes(r.path));
+    .filter((r) => r.path.startsWith('/api') || r.path.startsWith('/auth') || ['/mcp', '/healthz', '/manifest.webmanifest', '/firebase-messaging-sw.js', '/sw.js'].includes(r.path));
   assert.ok(routes.length > 60, `expected many routes, found ${routes.length}`);
   const spec = buildSpec();
   const missing = routes.filter((r) => !(spec.paths[toOpenApi(r.path)] && spec.paths[toOpenApi(r.path)][r.method]));

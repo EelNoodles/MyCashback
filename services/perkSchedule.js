@@ -159,9 +159,9 @@ function limitStatus(limits, claims, at) {
 const exhausted = (status) => status.some((l) => l.remaining <= 0);
 
 /**
- * Whether past spending unlocks a perk. Issuers judge by statement periods;
- * calendar months are the closest a transaction log can get, so this is an
- * estimate. `monthTotals` maps 'YYYY-MM' to spend.
+ * Whether past spending unlocks a perk. Issuers go by statements, so
+ * `monthTotals` maps the 'YYYY-MM' a statement closes in to its spend (see
+ * cardPlan.spendMonth). Still an estimate: banks count by posting date.
  *   met       usable this month (looks at full months before this one)
  *   next…     what this month's spending so far does for next month
  */

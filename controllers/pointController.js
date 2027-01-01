@@ -3,7 +3,7 @@
 const path = require('path');
 const fs = require('fs');
 const { Op } = require('sequelize');
-const { sequelize, Point, PointHistory, PointExpiry, PointExpiryUsage } = require('../models');
+const { sequelize, Point, PointHistory, PointExpiry, PointExpiryUsage, CashbackEvent, RewardReceipt } = require('../models');
 const E = require('../services/rewardEngine');
 const PE = require('../services/pointExpiry');
 const V = require('../utils/validate');
@@ -448,6 +448,9 @@ exports.remove = V.ah(async (req, res) => {
   const point = await ownedPoint(req.user.id, req.params.id);
   removeUpload(point.imageUrl);
   await sequelize.transaction(async (t) => {
+    const entries = await PointHistory.findAll({ where: { pointId: point.id }, attributes: ['id'], raw: true, transaction: t });
+    await RewardReceipt.update({ pointHistoryId: null }, { where: { userId: req.user.id, pointHistoryId: entries.map((h) => h.id) }, transaction: t });
+    await CashbackEvent.update({ pointId: null }, { where: { userId: req.user.id, pointId: point.id }, transaction: t });
     await PointHistory.destroy({ where: { pointId: point.id }, transaction: t });
     await PointExpiryUsage.destroy({ where: { pointId: point.id }, transaction: t });
     await PointExpiry.destroy({ where: { pointId: point.id }, transaction: t });
@@ -569,6 +572,7 @@ exports.deleteHistory = V.ah(async (req, res) => {
   if (!h) throw V.httpError(404, 'HISTORY_NOT_FOUND', '找不到此筆紀錄');
   const balance = await sequelize.transaction(async (t) => {
     await removeUsagesOfHistory(h.id, t);
+    await RewardReceipt.update({ pointHistoryId: null }, { where: { userId: req.user.id, pointHistoryId: h.id }, transaction: t });
     await h.destroy({ transaction: t });
     return recalcPoint(point.id, t);
   });

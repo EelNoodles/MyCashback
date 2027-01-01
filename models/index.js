@@ -81,6 +81,11 @@ RewardReceipt.belongsTo(User, { foreignKey: 'userId' });
 CashbackEvent.hasMany(RewardReceipt, { foreignKey: 'eventId', as: 'receipts', onDelete: 'CASCADE' });
 RewardReceipt.belongsTo(CashbackEvent, { foreignKey: 'eventId', as: 'event' });
 
+// CashbackEvent N -> 1 Point: what the campaign pays out. No DB constraint,
+// because the column is added to existing tables without one; deleting a
+// point clears it in pointController.
+CashbackEvent.belongsTo(Point, { foreignKey: 'pointId', as: 'point', constraints: false });
+
 // CashbackEvent <-> Card (M:N) via EventCard
 CashbackEvent.belongsToMany(Card, {
   through: EventCard,
