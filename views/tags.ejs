@@ -14,8 +14,9 @@
   <main class="page page-wide">
     <div class="flex flex-col gap-2 md:flex-row md:items-center">
       <div class="seg md:w-80" id="tabs">
-        <button type="button" data-tab="card" aria-pressed="true">卡片 / 帳戶<span id="cardCount"></span></button>
+        <button type="button" data-tab="card" aria-pressed="true">卡片<span id="cardCount"></span></button>
         <button type="button" data-tab="pm" aria-pressed="false">支付方式<span id="pmCount"></span></button>
+        <button type="button" data-tab="review" aria-pressed="false">健檢</button>
       </div>
       <div class="input-icon md:flex-1" id="searchWrap" hidden>
         <svg class="i"><use href="#i-search"/></svg>
@@ -24,7 +25,8 @@
     </div>
     <div id="cardList"></div>
     <div id="pmList" class="mt-4" hidden></div>
-    <p class="mt-4 px-1 text-[12px] muted">「別名」讓外部記帳系統用不同寫法回報時也能對應到同一張卡 / 支付（例如「Pi卡」「玉山Pi拍錢包信用卡」）。</p>
+    <div id="reviewList" class="mt-4 space-y-3" hidden></div>
+    <p class="mt-4 px-1 text-[12px] muted" id="aliasHint">「別名」讓外部記帳系統用不同寫法回報時也能對應到同一張卡 / 支付（例如「Pi卡」「玉山Pi拍錢包信用卡」）。</p>
   </main>
 
   <!-- Card form -->
@@ -49,6 +51,20 @@
           <button type="button" class="btn btn-tonal btn-sm" id="tierGuess" hidden></button>
         </section>
 
+        <section class="form-section" id="planSection">
+          <h3 class="form-section-title">帳單與年費（選填）</h3>
+          <div class="grid grid-cols-2 gap-2">
+            <label class="field"><span class="label">每月結帳日</span><input name="statementDay" type="number" inputmode="numeric" min="1" max="31" class="input" placeholder="幾號"></label>
+            <label class="field"><span class="label">每月繳款日</span><input name="dueDay" type="number" inputmode="numeric" min="1" max="31" class="input" placeholder="幾號"></label>
+            <label class="field"><span class="label">年費（元）</span><input name="annualFee" type="number" inputmode="decimal" min="0" step="any" class="input" placeholder="免年費填 0"></label>
+            <label class="field"><span class="label">幾月收年費</span><select name="feeMonth" class="select"><option value="">不確定</option><option value="1">1 月</option><option value="2">2 月</option><option value="3">3 月</option><option value="4">4 月</option><option value="5">5 月</option><option value="6">6 月</option><option value="7">7 月</option><option value="8">8 月</option><option value="9">9 月</option><option value="10">10 月</option><option value="11">11 月</option><option value="12">12 月</option></select></label>
+            <label class="field"><span class="label">免年費：刷滿（元）</span><input name="feeWaiveAmount" type="number" inputmode="decimal" min="1" step="any" class="input" placeholder="例如 360000"></label>
+            <label class="field"><span class="label">或刷滿幾筆</span><input name="feeWaiveCount" type="number" inputmode="numeric" min="1" class="input" placeholder="例如 12"></label>
+          </div>
+          <label class="field"><span class="label">其他免年費條件</span><input name="feeWaiveNote" class="input" maxlength="200" placeholder="例如：申請電子帳單"></label>
+          <span class="hint">繳款前 3 天、快達免年費門檻時會提醒你；權益的消費門檻也會改用帳單月份計算。</span>
+        </section>
+
         <section class="form-section">
           <h3 class="form-section-title">完整卡號（選填）</h3>
           <div id="savedPan" class="flex items-center justify-between gap-2 rounded-xl bg-slate-50 py-2 pl-3.5 pr-2 dark:bg-slate-800/60" hidden>
@@ -66,6 +82,7 @@
           <label class="check" id="removeImgWrap" hidden><input type="checkbox" name="removeImage" value="true"><span class="text-sm">移除卡面圖片</span></label>
           <label class="field"><span class="label">備註</span><input name="note" class="input" maxlength="500"></label>
         </section>
+        <div id="cArchiveWrap" hidden><button type="button" class="btn btn-secondary btn-block" id="cArchive"></button><p class="hint mt-1.5">停用後不會出現在選單、刷卡建議與清單 API，交易與活動紀錄都會保留。</p></div>
         <div class="error-box" id="cError" hidden></div>
       </form>
       <div class="sheet-footer">
@@ -89,6 +106,7 @@
         <label class="field"><span class="label">圖示</span><input name="image" type="file" accept="image/*" class="block w-full text-sm"></label>
         <label class="check" id="pRemoveImgWrap" hidden><input type="checkbox" name="removeImage" value="true"><span class="text-sm">移除圖示</span></label>
         <label class="field"><span class="label">備註</span><input name="note" class="input" maxlength="500"></label>
+        <div id="pArchiveWrap" hidden><button type="button" class="btn btn-secondary btn-block" id="pArchive"></button><p class="hint mt-1.5">停用後不會出現在選單、刷卡建議與清單 API，交易紀錄都會保留。</p></div>
         <div class="error-box" id="pError" hidden></div>
       </form>
       <div class="sheet-footer">

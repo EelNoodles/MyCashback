@@ -127,9 +127,37 @@ async function transactionRewards(userId, txns, events) {
   })));
 }
 
+/**
+ * What each of `txns` earned from every campaign it counts towards:
+ * Map(transaction id → [{ event, reward }]). Same figures as
+ * transactionRewards, but built per cycle, so a year of purchases is fine.
+ */
+async function rewardLedger(userId, events, txns) {
+  const cycles = new Map();
+  for (const ev of events.map(toPlain)) {
+    for (const t of txns) {
+      if (!E.eventMatchesTransaction(ev, t)) continue;
+      const win = E.cycleWindowAt(ev, t.transactionAt);
+      const key = `${ev.id}:${win.start ? win.start.getTime() : ''}`;
+      if (!cycles.has(key)) cycles.set(key, { ev, win });
+    }
+  }
+  const pairs = Array.from(cycles.values());
+  const rows = pairs.length ? await loadTransactionsFor(userId, pairs) : [];
+  const out = new Map(txns.map((t) => [t.id, []]));
+  for (const { ev, win } of pairs) {
+    for (const [id, reward] of E.attributeCycle(ev, rows.filter((t) => E.baseMatches(ev, t, win)))) {
+      if (reward > 0 && out.has(id)) out.get(id).push({ event: ev, reward });
+    }
+  }
+  return out;
+}
+
 module.exports = {
+  TXN_ATTRS,
   withUsage,
   transactionRewards,
+  rewardLedger,
   loadTransactionsFor,
   loadCurrentCycleTransactions,
   computeEventUsage,

@@ -41,6 +41,7 @@ function readFields(body) {
   for (const k of ['startDate', 'endDate', 'verifiedAt']) if (V.has(body, k)) out[k] = V.dateOnlyOrNull(body[k], k);
   for (const k of ['bookUrl', 'sourceUrl']) if (V.has(body, k)) out[k] = V.urlOrNull(body[k], k);
   if (V.has(body, 'remind')) out.remind = V.bool(body.remind);
+  if (V.has(body, 'valuePerUse')) out.valuePerUse = V.numberOrNull(body.valuePerUse, 'valuePerUse', { min: 0, max: 1e7 });
   if (V.has(body, 'remindMinutes')) out.remindMinutes = V.intOrNull(body.remindMinutes, 'remindMinutes', { min: 1, max: 10080 }) ?? 10;
   if (V.has(body, 'keywords')) out.keywords = E.parseMerchantKeywords(body.keywords).join('\n').slice(0, 2000) || null;
   return out;
@@ -267,7 +268,7 @@ function toExternal(p) {
     detail: p.detail, threshold: p.threshold, quota: p.quota, prep: p.prep, openRule: p.openRule, openText: p.openText, nextOpenAt: p.nextOpenAt,
     limits: p.limits, usage: p.usage, exhausted: p.exhausted, spendRule: p.spendRule, spend: p.spend || null,
     startDate: p.startDate, endDate: p.endDate, phase: p.phase, remind: p.remind, remindMinutes: p.remindMinutes,
-    bookUrl: p.bookUrl, sourceUrl: p.sourceUrl, sourceKind: p.sourceKind, verifiedAt: p.verifiedAt, note: p.note,
+    bookUrl: p.bookUrl, sourceUrl: p.sourceUrl, sourceKind: p.sourceKind, verifiedAt: p.verifiedAt, note: p.note, valuePerUse: p.valuePerUse,
     claims: p.claims.map((c) => ({ id: c.id, status: c.status, openAt: c.openAt, claimedAt: c.claimedAt, usedAt: c.usedAt, useBy: c.useBy, quantity: c.quantity, note: c.note }))
   };
 }
@@ -283,7 +284,7 @@ const stamp = (iso) => {
 exports.brief = V.ah(async (req, res) => {
   const o = await overview(req.user.id);
   const live = o.perks.filter((p) => p.phase !== 'ended');
-  const cards = await Card.findAll({ where: { userId: req.user.id, tier: { [Op.ne]: null } }, order: [['name', 'ASC']] });
+  const cards = await Card.findAll({ where: { userId: req.user.id, archivedAt: null, tier: { [Op.ne]: null } }, order: [['name', 'ASC']] });
   const left = (p) => p.usage.map((u) => ({ day: '今天', month: '本月', year: '今年', total: '總共' }[u.per] + `剩 ${u.remaining}/${u.count} 次`)).join('、');
   const lines = [
     `我的卡片權益現況（MyCashback，${stamp(o.generatedAt)}）`, '',
@@ -291,7 +292,7 @@ exports.brief = V.ah(async (req, res) => {
     '【接下來的開放時間】',
     ...(o.openings.length ? o.openings.slice(0, 20).map((g) => `- ${stamp(g.openAt)}：${g.perks.map((p) => p.title).join('、')}`) : ['- 沒有']), '',
     '【已搶到、還沒用】', ...(o.pending.length ? o.pending.map((c) => `- ${c.perk.title}${c.useBy ? `，${c.useBy} 前用完` : ''}`) : ['- 沒有']), '',
-    '【全部權益】', ...live.map((p) => `- [${p.externalRef || p.id}] ${p.title}${p.usage.length ? `：${left(p)}` : ''}${p.spend ? `，消費門檻${p.spend.met ? '已達成' : `未達成（本月再刷 ${p.spend.nextRemaining.toLocaleString('en-US')} 元，下月可用）`}` : ''}`), '',
+    '【全部權益】', ...live.map((p) => `- [${p.externalRef || p.id}] ${p.title}${p.usage.length ? `：${left(p)}` : ''}${p.spend ? `，消費門檻${p.spend.met ? '已達成' : `未達成${p.spend.nextClosed ? '' : `（本月再刷 ${p.spend.nextRemaining.toLocaleString('en-US')} 元，下月可用）`}`}` : ''}`), '',
     '權益有新增或異動時，請整理成下面的 JSON 給我，我會貼回 MyCashback（同一個 externalRef 會更新同一筆，只需要寫有變動的欄位）：',
     JSON.stringify({
       perks: [{

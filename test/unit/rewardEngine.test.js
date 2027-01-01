@@ -345,3 +345,57 @@ test('summarizeTransactionReward: totals, unit, campaign text', () => {
   assert.equal(none.text, '這筆沒有符合的回饋活動');
   assert.deepEqual(none.events, []);
 });
+
+test('attributeCycle gives every purchase exactly what transactionReward gives it', () => {
+  let seed = 7;
+  const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  for (let round = 0; round < 300; round++) {
+    const percent = rnd(3) > 0;
+    const ev = baseEv({
+      cashbackPercent: percent ? [1, 3.5, 5, 10][rnd(4)] : null, cashbackFixed: percent ? null : [30, 100][rnd(2)],
+      maxReward: [null, 50, 120][rnd(3)], minimumSpend: [null, 200, 1500][rnd(3)], minimumSpendScope: ['perTransaction', 'cycleTotal'][rnd(2)],
+      rewardRounding: ['round', 'floor'][rnd(2)], rewardCalcMode: ['aggregate', 'perTransaction'][rnd(2)], rewardPrecision: rnd(3)
+    });
+    const txns = Array.from({ length: 1 + rnd(9) }, (_, i) => txn(1 + rnd(90000) / 100, `2026-11-${String(1 + rnd(28)).padStart(2, '0')}T10:00:00+08:00`, { id: i + 1 }));
+    const got = E.attributeCycle(ev, txns);
+    for (const t of txns) assert.equal(got.get(t.id), E.transactionReward(ev, txns, t).reward, `round ${round} ${JSON.stringify({ ev, txns, t })}`);
+  }
+});
+
+test('recommend ranks points by what they are worth', () => {
+  const cash = baseEv({ id: 1, cashbackPercent: 2, cards: [card(1)] });
+  const miles = (valuePerPoint) => baseEv({ id: 2, cashbackPercent: 3, rewardType: 'point', cards: [card(2)], point: { id: 9, name: 'P', valuePerPoint } });
+  const run = (v) => E.recommend({ events: [cash, miles(v)], txns: [], amount: 1000, at: at('2026-11-15T10:00:00+08:00') }).options;
+  let o = run('0.3000');
+  assert.deepEqual(o.map((x) => [x.cardId, x.totalReward, x.totalValue, x.effectiveRate]), [[1, 20, 20, 2], [2, 30, 9, 0.9]]);
+  o = run(null);
+  assert.equal(o[0].cardId, 2, 'a point without a value counts as NT$1');
+  assert.deepEqual(o[0].contributions[0].point, { id: 9, name: 'P' });
+});
+
+test('recommend leaves out retired cards and payment methods', () => {
+  const old = new Date();
+  const ev = baseEv({ cashbackPercent: 5, cards: [{ ...card(1), archivedAt: old }, card(2)], paymentMethods: [{ ...pm(1), archivedAt: old }, pm(2)] });
+  const o = E.recommend({ events: [ev], txns: [], amount: 100, at: at('2026-11-15T10:00:00+08:00') }).options;
+  assert.deepEqual(o.map((x) => [x.cardId, x.paymentMethodId]), [[2, 2]]);
+});
+
+test('splitPlan fills a capped campaign first and puts the rest elsewhere', () => {
+  const capped = baseEv({ id: 1, title: 'A', cashbackPercent: 10, maxReward: 100, rewardRounding: 'floor', cards: [card(1)] });
+  const plain = baseEv({ id: 2, title: 'B', cashbackPercent: 2, cards: [card(2)] });
+  const input = { events: [capped, plain], txns: [], amount: 5000, at: at('2026-11-15T10:00:00+08:00') };
+  const s = E.splitPlan(input);
+  assert.deepEqual(s.parts.map((p) => [p.amount, p.cardId, p.value, p.titles]), [[1000, 1, 100, ['A']], [4000, 2, 80, ['B']]]);
+  assert.deepEqual([s.totalValue, s.singleValue, s.gain], [180, 100, 80]);
+  assert.equal(s.parts.reduce((n, p) => n + p.amount, 0), input.amount);
+
+  assert.equal(E.splitPlan({ ...input, amount: 900 }), null, 'one payment already gets the best rate');
+  assert.equal(E.splitPlan({ ...input, events: [plain] }), null);
+  assert.equal(E.splitPlan({ ...input, events: [] }), null);
+  const used = E.splitPlan({ ...input, txns: [txn(600, '2026-11-02T10:00:00+08:00')] });
+  assert.equal(used.parts[0].amount, 400, 'only what is left of the cap');
+  const gated = baseEv({ id: 3, cashbackPercent: 10, maxReward: 100, minimumSpend: 3000, cards: [card(1)] });
+  assert.deepEqual(E.splitPlan({ ...input, events: [gated, plain] }).parts.map((p) => [p.amount, p.cardId]), [[3000, 1], [2000, 2]], 'a part must reach the minimum purchase itself');
+  const twoCapped = E.splitPlan({ ...input, events: [capped, baseEv({ id: 4, cashbackPercent: 5, maxReward: 100, rewardRounding: 'floor', cards: [card(3)] }), plain] });
+  assert.deepEqual(twoCapped.parts.map((p) => [p.amount, p.cardId]), [[1000, 1], [2000, 3], [2000, 2]]);
+});

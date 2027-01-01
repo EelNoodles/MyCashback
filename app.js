@@ -55,8 +55,12 @@ function createApp(options = {}) {
   const dashboardRoutes = require('./routes/dashboard');
   const docsRoutes = require('./routes/docs');
   const perkRoutes = require('./routes/perks');
+  const exportRoutes = require('./routes/export');
   const pointCtrl = require('./controllers/pointController');
   const perkCtrl = require('./controllers/perkController');
+  const tagCtrl = require('./controllers/tagController');
+  const mcpCtrl = require('./controllers/mcpController');
+  const apiKeyAuth = require('./middleware/apiKeyAuth');
 
   const app = express();
   app.disable('x-powered-by');
@@ -141,6 +145,14 @@ function createApp(options = {}) {
   // API-key authenticated machine endpoints (before the session gate).
   router.use('/api/ingest', ingestRoutes);
   router.use('/api/external', externalRoutes);
+  // Claude connects here as a custom connector, with the key in a request header.
+  router.post('/mcp', apiKeyAuth, mcpCtrl.handle);
+  router.all('/mcp', mcpCtrl.notAllowed);
+  // The app's own card and payment lists also open to a key, so a tool that
+  // already speaks this format needs nothing but the key.
+  router.get(['/api/tags/cards', '/api/tags/payment-methods'], (req, res, next) => (
+    apiKeyAuth.tokenOf(req) ? apiKeyAuth(req, res, next) : next('route')
+  ), (req, res, next) => (req.path.endsWith('/cards') ? tagCtrl.listCards : tagCtrl.listPaymentMethods)(req, res, next));
   // Calendar apps can't log in: the random token in the address is the key.
   router.get('/api/calendar/perks/:token.ics', perkCtrl.calendarFeed);
 
@@ -157,6 +169,7 @@ function createApp(options = {}) {
   router.use('/api/cashback', cashbackRoutes);
   router.use('/api/tags', tagRoutes);
   router.use('/api/perks', perkRoutes);
+  router.use('/api/export', exportRoutes);
   router.use('/api/ai', aiRoutes);
   router.use('/api/fcm', fcmRoutes);
   router.use('/api/transactions', transactionRoutes);

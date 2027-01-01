@@ -40,7 +40,8 @@ module.exports = (sequelize, DataTypes) => {
     sourceKind: { type: DataTypes.STRING(10), allowNull: true, comment: 'official=官網 / media=媒體，待官方確認' },
     verifiedAt: { type: DataTypes.DATEONLY, allowNull: true, comment: '內容查核日' },
     keywords: { type: DataTypes.TEXT, allowNull: true, comment: '商家關鍵字（換行分隔），「刷哪張」輸入相符商家時提示' },
-    note: { type: DataTypes.STRING(500), allowNull: true }
+    note: { type: DataTypes.STRING(500), allowNull: true },
+    valuePerUse: { type: DataTypes.DECIMAL(10, 2), allowNull: true, comment: '每用一次約值多少元，用來計算一張卡值不值得留' }
   }, {
     tableName: 'card_perks',
     indexes: [

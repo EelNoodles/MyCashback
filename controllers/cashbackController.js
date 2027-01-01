@@ -6,15 +6,19 @@ const {
   CashbackEvent,
   Card,
   PaymentMethod,
+  Point,
+  PointHistory,
   RewardReceipt
 } = require('../models');
 const svc = require('../services/cashbackCycleService');
 const E = require('../services/rewardEngine');
 const { perksForMerchant } = require('../services/perkService');
+const insights = require('../services/spendInsights');
+const { recalcPoint } = require('./pointController');
 const V = require('../utils/validate');
 
-const CARD_ATTRS = ['id', 'name', 'kind', 'issuer', 'lastFour', 'network', 'imageUrl', 'color'];
-const PM_ATTRS = ['id', 'name', 'imageUrl', 'color'];
+const CARD_ATTRS = ['id', 'name', 'kind', 'issuer', 'lastFour', 'network', 'imageUrl', 'color', 'archivedAt'];
+const PM_ATTRS = ['id', 'name', 'imageUrl', 'color', 'archivedAt'];
 const STATUSES = ['active', 'ongoing', 'upcoming', 'expired', 'all'];
 const CYCLE_TYPES = ['none', 'weekly', 'biweekly', 'monthly'];
 const REWARD_TYPES = ['point', 'cash', 'coupon', 'other'];
@@ -22,7 +26,8 @@ const REWARD_TYPES = ['point', 'cash', 'coupon', 'other'];
 function eventInclude() {
   return [
     { model: Card, as: 'cards', attributes: CARD_ATTRS, through: { attributes: [] } },
-    { model: PaymentMethod, as: 'paymentMethods', attributes: PM_ATTRS, through: { attributes: [] } }
+    { model: PaymentMethod, as: 'paymentMethods', attributes: PM_ATTRS, through: { attributes: [] } },
+    { model: Point, as: 'point', attributes: ['id', 'name', 'valuePerPoint'] }
   ];
 }
 
@@ -138,6 +143,7 @@ function parsePayload(body = {}, { partial = false } = {}) {
   set('cashbackPercent', (v) => V.numberOrNull(v, 'cashbackPercent', { min: 0, max: 100 }));
   set('cashbackFixed', (v) => V.numberOrNull(v, 'cashbackFixed', { min: 0, max: 1e12 }));
   set('rewardType', (v) => (REWARD_TYPES.includes(v) ? v : 'cash'));
+  set('pointId', V.idParam);
   set('maxReward', (v) => V.numberOrNull(v, 'maxReward', { min: 0, max: 1e12 }));
   set('minimumSpend', (v) => V.numberOrNull(v, 'minimumSpend', { min: 0, max: 1e12 }));
   set('minimumSpendScope', (v) => (v === 'cycleTotal' ? 'cycleTotal' : 'perTransaction'));
@@ -166,7 +172,9 @@ function parsePayload(body = {}, { partial = false } = {}) {
 }
 
 /** Cross-field checks on the final (merged) values. */
-function validateEvent(ev) {
+async function validateEvent(ev, userId) {
+  if (ev.rewardType !== 'point') ev.pointId = null;
+  if (ev.pointId && !(await Point.count({ where: { id: ev.pointId, userId } }))) throw V.httpError(400, 'POINT_NOT_FOUND', '找不到指定的點數');
   if (ev.startDate && ev.endDate && ev.startDate > ev.endDate) {
     throw V.httpError(400, 'DATE_RANGE_INVALID', '結束日期不可早於開始日期');
   }
@@ -210,7 +218,7 @@ exports.get = V.ah(async (req, res) => {
 // POST /api/cashback
 exports.create = V.ah(async (req, res) => {
   const { data, cardIds, paymentMethodIds } = parsePayload(req.body);
-  validateEvent(data);
+  await validateEvent(data, req.user.id);
   const created = await sequelize.transaction(async (t) => {
     const ev = await CashbackEvent.create({ ...data, userId: req.user.id }, { transaction: t });
     await applyAssociations(ev, req.user.id, cardIds, paymentMethodIds, t);
@@ -224,7 +232,8 @@ exports.update = V.ah(async (req, res) => {
   const ev = await loadOwnedEvent(req.user.id, req.params.id, false);
   const { data, cardIds, paymentMethodIds } = parsePayload(req.body, { partial: true });
   const merged = { ...ev.get({ plain: true }), ...data };
-  validateEvent(merged);
+  await validateEvent(merged, req.user.id);
+  data.pointId = merged.pointId;
   data.cycleAnchorDay = merged.cycleAnchorDay;
   data.registeredAt = merged.registeredAt;
   await sequelize.transaction(async (t) => {
@@ -259,7 +268,7 @@ exports.duplicate = V.ah(async (req, res) => {
   if (V.has(body, 'startDate')) copy.startDate = V.dateOnlyOrNull(body.startDate, 'startDate');
   if (V.has(body, 'endDate')) copy.endDate = V.dateOnlyOrNull(body.endDate, 'endDate');
   copy.registeredAt = null;
-  validateEvent(copy);
+  await validateEvent(copy, req.user.id);
   const created = await sequelize.transaction(async (t) => {
     const ev = await CashbackEvent.create(copy, { transaction: t });
     await ev.setCards((src.cards || []).map((c) => c.id), { transaction: t });
@@ -297,6 +306,7 @@ function receiptToPublic(r, ev) {
     receivedAmount: received,
     difference: expected != null ? Math.round((received - expected) * 100) / 100 : null,
     receivedDate: o.receivedDate,
+    addedToPoint: !!o.pointHistoryId,
     note: o.note,
     createdAt: o.createdAt
   };
@@ -427,11 +437,41 @@ async function parseReceipt(body, ev, existing) {
   return out;
 }
 
+/**
+ * Saves a receipt and the point entry that goes with it. `add` is the
+ * request's addToPoint: true creates the entry, false removes it, undefined
+ * keeps whatever there is in step with the receipt.
+ */
+async function saveReceipt(row, ev, add) {
+  if (add && !ev.pointId) throw V.httpError(400, 'POINT_NOT_LINKED', '這個活動還沒設定發哪一種點數');
+  await sequelize.transaction(async (transaction) => {
+    const entry = row.pointHistoryId ? await PointHistory.findByPk(row.pointHistoryId, { transaction }) : null;
+    const amount = Number(row.receivedAmount);
+    if (entry && (add === false || !(amount > 0))) {
+      row.pointHistoryId = null;
+      await entry.destroy({ transaction });
+      await recalcPoint(entry.pointId, transaction);
+    } else if (entry || (add && amount > 0)) {
+      const h = entry || PointHistory.build({ pointId: ev.pointId, changeType: 'earn', balanceAfter: 0, note: `回饋入帳：${ev.title}`.slice(0, 500) });
+      h.delta = amount;
+      if (!entry || E.formatDateOnly(h.occurredAt) !== row.receivedDate) {
+        h.occurredAt = row.receivedDate === E.todayDateOnly() ? new Date() : new Date(`${row.receivedDate}T12:00:00`);
+      }
+      await h.save({ transaction });
+      await recalcPoint(h.pointId, transaction);
+      row.pointHistoryId = h.id;
+    }
+    await row.save({ transaction });
+  });
+}
+const addToPointOf = (body) => (V.has(body, 'addToPoint') ? V.bool(body.addToPoint) : undefined);
+
 // POST /api/cashback/:id/receipts
 exports.createReceipt = V.ah(async (req, res) => {
   const ev = await loadOwnedEvent(req.user.id, req.params.id);
   const data = await parseReceipt(req.body, ev.toJSON(), null);
-  const row = await RewardReceipt.create({ ...data, userId: req.user.id, eventId: ev.id });
+  const row = RewardReceipt.build({ ...data, userId: req.user.id, eventId: ev.id });
+  await saveReceipt(row, ev, addToPointOf(req.body));
   res.status(201).json(receiptToPublic(row, ev));
 });
 
@@ -441,7 +481,7 @@ exports.updateReceipt = V.ah(async (req, res) => {
   const row = await RewardReceipt.findOne({ where: { id: V.idParam(req.params.rid) || 0, eventId: ev.id, userId: req.user.id } });
   if (!row) throw V.httpError(404, 'RECEIPT_NOT_FOUND', '找不到此入帳紀錄');
   Object.assign(row, await parseReceipt(req.body, ev.toJSON(), row));
-  await row.save();
+  await saveReceipt(row, ev, addToPointOf(req.body));
   res.json(receiptToPublic(row, ev));
 });
 
@@ -450,6 +490,7 @@ exports.removeReceipt = V.ah(async (req, res) => {
   const ev = await loadOwnedEvent(req.user.id, req.params.id, false);
   const row = await RewardReceipt.findOne({ where: { id: V.idParam(req.params.rid) || 0, eventId: ev.id, userId: req.user.id } });
   if (!row) throw V.httpError(404, 'RECEIPT_NOT_FOUND', '找不到此入帳紀錄');
+  if (row.pointHistoryId) await saveReceipt(row, ev, false);
   await row.destroy();
   res.json({ ok: true });
 });
@@ -473,17 +514,12 @@ async function recommendFor(userId, query) {
   if (V.has(query, 'paymentMethodId') && query.paymentMethodId !== '') {
     paymentMethodId = query.paymentMethodId === 'none' ? null : V.idParam(query.paymentMethodId);
   }
-  const result = E.recommend({
-    events,
-    txns,
-    amount,
-    merchant,
-    at,
-    cardId: V.idParam(query.cardId),
-    paymentMethodId,
-    limit: Math.min(50, Math.max(1, parseInt(query.limit, 10) || 10))
-  });
-  return { ...result, perks: await perksForMerchant(userId, merchant, at) };
+  const input = { events, txns, amount, merchant, at, cardId: V.idParam(query.cardId), paymentMethodId };
+  return {
+    ...E.recommend({ ...input, limit: Math.min(50, Math.max(1, parseInt(query.limit, 10) || 10)) }),
+    split: E.splitPlan(input),
+    perks: await perksForMerchant(userId, merchant, at)
+  };
 }
 
 // GET /api/cashback/recommend?amount=&merchant=&cardId=&paymentMethodId=&at=&limit=
@@ -491,6 +527,27 @@ exports.recommend = V.ah(async (req, res) => {
   res.json(await recommendFor(req.user.id, req.query));
 });
 
+// GET /api/cashback/cheatsheet
+exports.cheatsheet = V.ah(async (req, res) => {
+  res.json(await insights.cheatsheet(req.user.id));
+});
+
+/** ?month=YYYY-MM (default: this month) &switch=card|any */
+async function missedFor(userId, query) {
+  const month = String(query.month || E.todayDateOnly().slice(0, 7));
+  const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month);
+  if (!m) throw V.httpError(400, 'INVALID_MONTH', 'month 需為 YYYY-MM 格式');
+  const from = new Date(Number(m[1]), Number(m[2]) - 1, 1);
+  const to = new Date(Number(m[1]), Number(m[2]), 1);
+  return { month, ...(await insights.missedRewards(userId, { from, to, anyPayment: query.switch === 'any' })) };
+}
+
+// GET /api/cashback/missed
+exports.missed = V.ah(async (req, res) => {
+  res.json(await missedFor(req.user.id, req.query));
+});
+
+exports.missedFor = missedFor;
 exports.findEvents = findEvents;
 exports.recommendFor = recommendFor;
 exports.eventInclude = eventInclude;

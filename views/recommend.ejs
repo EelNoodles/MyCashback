@@ -14,6 +14,13 @@
   </header>
 
   <main class="page">
+    <div class="seg mb-3" id="views">
+      <button type="button" data-view="now" aria-pressed="true">這一筆</button>
+      <button type="button" data-view="shops" aria-pressed="false">常去的店</button>
+      <button type="button" data-view="missed" aria-pressed="false">漏拿檢討</button>
+    </div>
+
+    <div data-panel="now">
     <form id="recForm" class="card card-pad space-y-4" autocomplete="off" onsubmit="return false">
       <label class="field">
         <span class="label">消費金額</span>
@@ -46,6 +53,20 @@
     </form>
 
     <section id="results" class="mt-4 space-y-3" aria-live="polite"></section>
+    </div>
+
+    <section data-panel="shops" id="shops" class="space-y-3" hidden></section>
+
+    <div data-panel="missed" hidden>
+      <div class="flex gap-2">
+        <input type="month" id="missedMonth" class="input flex-1" aria-label="月份">
+        <div class="seg flex-[1.6]" id="missedSwitch">
+          <button type="button" data-switch="card" aria-pressed="true">只換卡片</button>
+          <button type="button" data-switch="any" aria-pressed="false">也換支付</button>
+        </div>
+      </div>
+      <section id="missed" class="mt-3 space-y-3"></section>
+    </div>
   </main>
 
   <%- include('partials/footer') %>

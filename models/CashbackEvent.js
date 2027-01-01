@@ -25,6 +25,11 @@ module.exports = (sequelize, DataTypes) => {
       allowNull: false,
       defaultValue: 'cash'
     },
+    pointId: {
+      type: DataTypes.INTEGER.UNSIGNED,
+      allowNull: true,
+      comment: '回饋發的是哪一種點數（points.id）；用該點數的每點價值比較，入帳時可直接加進點數'
+    },
     maxReward: {
       type: DataTypes.DECIMAL(18, 2),
       allowNull: true,

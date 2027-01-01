@@ -56,7 +56,52 @@ const schemas = {
     eventCount: int('綁定此卡的活動數（列表時提供）'),
     perkCount: int('綁定此卡的權益數（列表時提供）'),
     perkOfferCount: int('內建目錄中符合此卡等級、還沒加入的權益數（列表時提供）'),
-    tierSuggestion: nullable(ref('TierSuggestion'))
+    tierSuggestion: nullable(ref('TierSuggestion')),
+    archivedAt: nullable(dateTime('停用時間；null=使用中。停用的卡不會出現在建議、選單與清單 API，紀錄都保留')),
+    statementDay: nullable(int('每月結帳日（1-31；大於當月天數時取月底）')),
+    dueDay: nullable(int('每月繳款日（1-31）')),
+    annualFee: nullable(num('年費（元）；0=免年費、null=未填')),
+    feeMonth: nullable(int('幾月收年費（1-12）；null 時以日曆年計算')),
+    feeWaiveAmount: nullable(num('一年刷滿多少免年費')),
+    feeWaiveCount: nullable(int('一年刷滿幾筆免年費（與金額擇一達成）')),
+    feeWaiveNote: nullable(str('其他免年費條件'))
+  }),
+
+  MasterCard: obj({
+    id: int('卡片 ID（固定不變，改名也一樣）'), name: str('名稱'), aliases: arr(str('別名')), kind: str('類型', { enum: ['credit', 'debit', 'bank', 'other'] }),
+    issuer: nullable(str('發卡銀行')), network: nullable(str('發卡組織')), tier: nullable(str('等級代碼')), tierLabel: nullable(str('等級名稱')), lastFour: nullable(str('末四碼')),
+    statementDay: nullable(int('結帳日')), dueDay: nullable(int('繳款日')), color: nullable(str('代表色')), imageUrl: nullable(str('卡面絕對網址')), note: nullable(str('備註')),
+    active: bool('是否使用中（只有帶 archived=1 才會出現 false）'), updatedAt: dateTime('最後修改時間'),
+    transactionCount: int('交易筆數（usage=1 時提供）'), lastUsedAt: nullable(dateTime('最近一次使用（usage=1 時提供）'))
+  }, null, '給其他工具同步用的卡片資料，不含完整卡號'),
+  MasterPaymentMethod: obj({
+    id: int('支付方式 ID（固定不變）'), name: str('名稱'), aliases: arr(str('別名')), color: nullable(str('代表色')), imageUrl: nullable(str('圖片絕對網址')), note: nullable(str('備註')),
+    active: bool('是否使用中'), updatedAt: dateTime('最後修改時間'),
+    transactionCount: int('交易筆數（usage=1 時提供）'), lastUsedAt: nullable(dateTime('最近一次使用（usage=1 時提供）'))
+  }),
+
+  CardReview: obj({
+    generatedAt: dateTime('產生時間'), from: date('統計起日'), to: date('統計迄日'),
+    totals: obj({ spend: num('消費'), rewards: num('回饋'), perkValue: num('權益價值'), fees: num('要付的年費'), net: num('淨賺') }),
+    cards: arr(obj({
+      card: obj({ id: int('卡片 ID'), name: str('名稱'), issuer: nullable(str('發卡銀行')), color: nullable(str('代表色')), imageUrl: nullable(str('卡面')), network: nullable(str('發卡組織')), tierLabel: nullable(str('等級')), lastFour: nullable(str('末四碼')) }),
+      spend: num('近 12 個月消費'), transactionCount: int('筆數'), lastUsedAt: nullable(dateTime('最近一次使用')),
+      rewards: num('依活動計算的回饋（元；點數以每點價值換算）'), rewardRate: nullable(num('回饋率 %')),
+      topEvents: arr(obj({ title: str('活動名稱'), value: num('回饋（元）') }, null, '貢獻最多的三個活動')),
+      perkCount: int('權益數'), perkUses: int('使用次數'), perkValue: num('使用次數 × 每次約值'), perksWithoutValue: int('用過但沒填每次約值的權益數'),
+      billing: nullable(obj({
+        nextClose: nullable(date('下次結帳日')), daysToClose: nullable(int('幾天後結帳')), due: nullable(date('下次繳款日')), daysToDue: nullable(int('幾天後繳款')),
+        closed: nullable(bool('要繳的那期是否已結帳')), amount: nullable(num('要繳的那期刷了多少（依交易紀錄）')), openAmount: nullable(num('未結帳的這期已刷多少'))
+      })),
+      fee: nullable(obj({
+        fee: num('年費'), state: str('free=免年費、met=已達免年費條件、pending=還沒達到、manual=只有無法自動判斷的條件、charged=一定要付', { enum: ['free', 'met', 'pending', 'manual', 'charged'] }),
+        payable: num('以目前狀況要付的年費'), periodStart: date('計算起日'), periodEnd: date('計算迄日'), chargeMonth: nullable(str('收取月份 YYYY-MM')), daysLeft: int('剩幾天'),
+        needAmount: nullable(num('要刷滿')), needCount: nullable(int('要刷滿幾筆')), spent: num('期間已刷'), count: int('期間筆數'),
+        remainingAmount: nullable(num('還差多少')), remainingCount: nullable(int('還差幾筆')), note: nullable(str('其他條件'))
+      })),
+      net: num('回饋＋權益價值−要付的年費'),
+      advice: nullable(str('good=值得留、not_worth=年費高過拿到的、reach_waiver=120 天內要達到免年費門檻、unused=一年沒刷、fee_missing=沒填年費', { enum: ['good', 'not_worth', 'reach_waiver', 'unused', 'fee_missing'] }))
+    }, null, '依淨賺由高到低'))
   }),
 
   TierSuggestion: obj({
@@ -83,14 +128,16 @@ const schemas = {
     usage: arr(obj({ per: str('週期'), count: int('上限'), used: int('已用'), remaining: int('剩餘') })), exhausted: bool('目前週期的次數是否已用完'),
     spendRule: nullable(arr(obj({ months: int('往前幾個月'), amount: num('累計金額') }))), spendText: nullable(str('消費門檻說明')),
     spend: nullable(obj({
-      met: bool('以前幾個曆月的消費估算，本月是否可用'), nextMet: bool('下個月是否已達標'), nextRemaining: num('本月還要刷多少，下個月才可用'),
+      basis: str('statement=依卡片結帳日以帳單月份計算、calendar=依曆月估算', { enum: ['statement', 'calendar'] }),
+      met: bool('本月是否可用'), nextMet: bool('下個月是否已達標'), nextRemaining: num('還要刷多少，下個月才可用'), nextClosed: bool('下個月要看的帳單是否都已結帳（true 時再刷也來不及）'),
       options: arr(obj({ months: int('往前幾個月'), amount: num('門檻'), spent: num('已累計'), met: bool('是否達成'), nextSpent: num('下個月看的累計'), nextRemaining: num('還差多少') }))
-    }, null, '依交易紀錄與曆月估算；銀行以帳單週期認定')),
+    }, null, '依交易紀錄估算；卡片有設結帳日時以帳單月份計算')),
     useByRule: nullable(str('month_end=搶到後當月底前要用完', { enum: ['month_end'] })),
     startDate: nullable(date('開始日')), endDate: nullable(date('結束日')), phase: str('狀態', { enum: ['upcoming', 'active', 'ended'] }),
     remind: bool('開搶前是否推播'), remindMinutes: int('提前幾分鐘推播'),
     bookUrl: nullable(str('登錄 / 預約網址')), sourceUrl: nullable(str('資料來源')), sourceKind: nullable(str('official=官網、media=媒體資料未經官網確認', { enum: ['official', 'media'] })),
     verifiedAt: nullable(date('內容查核日')), keywords: nullable(str('商家關鍵字（換行分隔）')), note: nullable(str('備註')),
+    valuePerUse: nullable(num('每用一次約值多少元，用於卡片健檢')),
     claims: arr(ref('PerkClaim'))
   }),
   PerkOpening: obj({ openAt: dateTime('開放時間'), perks: arr(obj({ id: int('權益 ID'), title: str('名稱'), quota: nullable(str('名額')), prep: nullable(str('事前準備')) })) }, null, '同一時間開放的權益；已記錄結果或次數不足的不列入'),
@@ -102,6 +149,7 @@ const schemas = {
     color: nullable(str('代表色')),
     aliases: nullable(str('別名（換行分隔）')),
     note: nullable(str('備註')),
+    archivedAt: nullable(dateTime('停用時間；null=使用中')),
     transactionCount: int('使用此支付方式的交易筆數（列表時提供）'),
     eventCount: int('綁定此支付方式的活動數（列表時提供）')
   }),
@@ -165,6 +213,7 @@ const schemas = {
     cashbackPercent: nullable(num('回饋 %（0-100，可到小數點後三位）', { example: 5 })),
     cashbackFixed: nullable(num('固定回饋金額 / 點數（與 % 二擇一，% 優先）')),
     rewardType: str('回饋類型', { enum: ['cash', 'point', 'coupon', 'other'], example: 'cash' }),
+    pointId: nullable(int('rewardType 為 point 時，發的是哪一種點數；刷哪張會用它的每點價值比較')),
     maxReward: nullable(num('每週期回饋上限', { example: 300 })),
     minimumSpend: nullable(num('門檻金額', { example: 200 })),
     minimumSpendScope: str('perTransaction=單筆滿額才算（預設）；cycleTotal=本期累積滿額後整期才有回饋', { enum: ['perTransaction', 'cycleTotal'] }),
@@ -191,6 +240,7 @@ const schemas = {
       userId: int('擁有者'),
       cards: arr(ref('CardRef')),
       paymentMethods: arr(ref('PaymentMethodRef')),
+      point: nullable(obj({ id: int('點數 ID'), name: str('點數名稱'), valuePerPoint: nullable(num('每點價值')) })),
       needsRegistration: bool('需要登錄但尚未登錄'),
       timing: ref('Timing'),
       usage: nullable(ref('Usage')),
@@ -262,8 +312,10 @@ const schemas = {
   },
 
   IngestTransaction: obj({
+    cardId: int('卡片 ID（取自清單 API；有帶就優先使用，改名也不受影響）', { example: 1 }),
     cardName: str('卡片名稱；比對順序：完全相同 → 忽略大小寫/空白的名稱或別名', { example: '玉山 Pi 卡' }),
     cardLastFour: str('（選填）卡號末四碼；名稱對不到時改用末四碼比對', { example: '1234' }),
+    paymentMethodId: nullable(int('（選填）支付方式 ID（取自清單 API；有帶就優先使用）', { example: 3 })),
     paymentMethodName: nullable(str('（選填）支付方式名稱或別名；沒用電子支付就省略或傳 null / ""', { example: 'LINE Pay' })),
     amount: num('金額，大於 0', { example: 1280 }),
     transactionAt: str('交易時間，ISO 8601 建議帶時區；省略=現在', { example: '2026-11-15T13:05:00+08:00' }),
@@ -271,7 +323,7 @@ const schemas = {
     latitude: nullable(num('緯度 -90~90，需與 longitude 一起提供', { example: 25.033 })),
     longitude: nullable(num('經度 -180~180', { example: 121.5654 })),
     externalRef: nullable(str('記帳系統自己的交易 ID（最多 120 字）；重送同一筆不會重複建立，也可用來更新/刪除', { example: 'ledger-8831' }))
-  }, ['amount'], 'cardName 與 cardLastFour 至少要有一個'),
+  }, ['amount'], 'cardId、cardName、cardLastFour 至少要有一個'),
 
   Point: obj({
     id: int('點數 ID'),
@@ -338,7 +390,8 @@ const schemas = {
     receivedAmount: num('實際入帳'),
     difference: nullable(num('實際 − 應得；負數代表少給')),
     receivedDate: date('入帳日'),
-    note: nullable(str('備註'))
+    note: nullable(str('備註')),
+    addedToPoint: bool('是否已同時加進活動設定的點數餘額')
   }),
 
   Recommendation: obj({
@@ -351,10 +404,12 @@ const schemas = {
       card: ref('CardRef'),
       paymentMethodId: nullable(int('支付方式 ID；null=直接刷卡')),
       paymentMethod: nullable(ref('PaymentMethodRef')),
-      totalReward: num('這筆消費可多拿的回饋（各活動疊加、已扣除上限）'),
-      effectiveRate: num('實際回饋率 %'),
+      totalReward: num('這筆消費可多拿的回饋（各活動疊加、已扣除上限；點數以點計）'),
+      totalValue: num('換算成新台幣的價值（點數 × 每點價值），排序依據'),
+      effectiveRate: num('實際回饋率 %（totalValue ÷ 金額）'),
       contributions: arr(obj({
-        eventId: int('活動 ID'), title: str('活動名稱'), rewardType: str('回饋類型'), reward: num('此活動貢獻的回饋'),
+        eventId: int('活動 ID'), title: str('活動名稱'), rewardType: str('回饋類型'), reward: num('此活動貢獻的回饋'), value: num('換算新台幣'),
+        point: nullable(obj({ id: int('點數 ID'), name: str('點數名稱') }, null, '活動設定的點數')),
         cashbackPercent: nullable(num('%')), cashbackFixed: nullable(num('固定回饋')),
         capBefore: nullable(bool('刷之前是否已滿額')), capReachedAfter: nullable(bool('刷之後是否滿額')),
         remainingRewardAfter: nullable(num('刷之後此活動本期還可拿')),
@@ -366,7 +421,11 @@ const schemas = {
         reason: str('不適用原因', { enum: ['excludedMerchant', 'merchantNotMatched', 'belowMinimum'] }),
         keyword: nullable(str('命中的排除關鍵字')), minimumSpend: nullable(num('單筆門檻'))
       }, null, '卡片/支付相符但這筆不適用的活動'))
-    }, null, '依 totalReward 由高到低排序')),
+    }, null, '依 totalValue 由高到低排序')),
+    split: nullable(obj({
+      parts: arr(obj({ amount: num('這一筆的金額'), card: ref('CardRef'), paymentMethod: nullable(ref('PaymentMethodRef')), value: num('拿到的價值'), titles: arr(str('適用活動')), needsRegistration: bool('是否有活動還沒登錄') })),
+      totalValue: num('拆單合計'), singleValue: num('單筆最佳'), gain: num('多拿多少')
+    }, null, '拆成幾筆付更划算時（多拿 10 元以上）才有；部分活動不允許拆單')),
     perks: arr(obj({
       id: int('權益 ID'), title: str('名稱'), limitText: nullable(str('次數說明')), exhausted: bool('目前次數是否用完'), ready: int('已搶到、還沒用的數量'),
       openText: nullable(str('開放登錄時間；null=不用先登錄')), nextOpenAt: nullable(dateTime('下一次開放')), spendMet: nullable(bool('累計消費門檻是否達成；null=沒有門檻'))
@@ -400,14 +459,15 @@ const schemas = {
       nextOpening: nullable(obj({ openAt: dateTime('開放時間'), count: int('同時開放幾項'), titles: arr(str('名稱')) }))
     }),
     attention: arr(obj({
-      type: str('提醒類型', { enum: ['registration_needed', 'event_starting', 'event_ending', 'cycle_ending', 'threshold_pending', 'point_expiring', 'perk_opening', 'perk_unused'] }),
+      type: str('提醒類型', { enum: ['registration_needed', 'event_starting', 'event_ending', 'cycle_ending', 'threshold_pending', 'point_expiring', 'perk_opening', 'perk_unused', 'card_due', 'fee_waiver'] }),
       severity: str('嚴重度', { enum: ['high', 'medium', 'low'] }),
       eventId: int('相關活動'), pointId: int('相關點數'), title: str('標題'), daysLeft: int('剩餘天數'),
       remainingReward: nullable(num('還可拿的回饋')), remainingCapAmount: nullable(num('再刷多少滿額')),
-      remainingToThreshold: num('距累積門檻還差'), amount: num('到期點數（原始）'), remaining: num('到期點數中尚未使用的'), expiryDate: date('到期日'),
+      remainingToThreshold: num('距累積門檻還差'), amount: num('到期點數（原始）；card_due 為該期消費'), remaining: num('到期點數中尚未使用的'), remainingAmount: nullable(num('fee_waiver：還差多少金額')), expiryDate: date('到期日'),
       estimated: bool('point_expiring：true=依效期規則估算（沒有 expiryId；daysLeft 為負=可能已過期）'), lastExpiryDate: date('point_expiring：合併多批估算時最後一批的到期日'),
       extendBy: nullable(str('point_expiring：再有哪種異動就會整批延長', { enum: ['earn', 'any'] })),
       count: int('perk_opening：當天要搶幾項'), openAt: dateTime('perk_opening：當天最早的開放時間'), slots: arr(obj({ openAt: dateTime('開放時間'), titles: arr(str('權益名稱')) })),
+      cardId: int('card_due / fee_waiver：卡片 ID'), dueDate: date('card_due：繳款日'), fee: num('fee_waiver：沒達到要付的年費'), remainingCount: nullable(int('fee_waiver：還差幾筆')),
       perkId: int('perk_unused：權益 ID'), claimId: int('perk_unused：紀錄 ID'), useBy: date('perk_unused：使用期限')
     }, null, '依嚴重度與剩餘天數排序，欄位依 type 而定')),
     ongoingEvents: arr(obj({}, null, '進行中活動精簡資料（id、title、cards、paymentMethods、timing、usage 摘要），依剩餘可拿回饋排序'))
@@ -415,6 +475,7 @@ const schemas = {
 
   ApiKey: obj({
     id: int('金鑰 ID'), name: str('名稱'), keyMask: str('遮罩後的金鑰（頭尾片段）', { example: 'mcb_…x9Zk' }),
+    scope: str('full=讀取與回報、read=只能讀取、lists=只能讀卡片與支付清單', { enum: ['full', 'read', 'lists'] }),
     isActive: bool('是否啟用'), lastUsedAt: nullable(dateTime('最後使用時間')), createdAt: dateTime('建立時間')
   }),
 
@@ -476,20 +537,45 @@ EX.history = { id: 77, pointId: 4, changeType: 'earn', delta: 120, targetBalance
 EX.expiryUsage = { id: 31, expiryId: 9, pointId: 4, userId: 1, amount: 80, usedAt: '2026-11-15T05:00:00.000Z', historyId: 78, note: '全聯折抵' };
 EX.expiry = { id: 9, pointId: 4, userId: 1, amount: 215, usedAmount: 80, remaining: 135, expiryDate: '2026-12-31', status: 'active', daysLeft: 46, note: null, usages: [EX.expiryUsage] };
 EX.receipt = { id: 5, eventId: 12, eventTitle: '玉山 Pi 卡 LINE Pay 5%', periodStart: '2026-10-01', periodEnd: '2026-10-31', expectedAmount: 300, receivedAmount: 280, difference: -20, receivedDate: '2026-11-20', note: '帳單回饋' };
+EX.masterCard = { id: 1, name: '玉山 Pi 卡', aliases: ['Pi卡'], color: 'hsl(210,70%,55%)', imageUrl: 'https://example.com/uploads/cards/pi.png', note: null, active: true, updatedAt: '2026-11-10T02:00:00.000Z', kind: 'credit', issuer: '玉山銀行', network: 'jcb', tier: 'precious', tierLabel: 'JCB 晶緻卡', lastFour: '1234', statementDay: 5, dueDay: 20 };
+EX.masterPm = { id: 3, name: 'LINE Pay', aliases: ['LINEPAY'], color: 'hsl(140,70%,55%)', imageUrl: null, note: null, active: true, updatedAt: '2026-11-10T02:00:00.000Z' };
+EX.lists = { version: '9f2c51aa07de4b13', cards: [EX.masterCard], paymentMethods: [EX.masterPm] };
+EX.review = {
+  generatedAt: '2026-11-15T05:00:00.000Z', from: '2025-11-16', to: '2026-11-15',
+  totals: { spend: 120000, rewards: 3600, perkValue: 2000, fees: 0, net: 5600 },
+  cards: [{
+    card: { id: 1, name: '玉山 Pi 卡', issuer: '玉山銀行', color: 'hsl(210,70%,55%)', imageUrl: null, network: 'jcb', tierLabel: 'JCB 晶緻卡', lastFour: '1234' },
+    spend: 120000, transactionCount: 88, lastUsedAt: '2026-11-15T05:05:00.000Z', rewards: 3600, rewardRate: 3, topEvents: [{ title: '玉山 Pi 卡 LINE Pay 5%', value: 3000 }],
+    perkCount: 2, perkUses: 2, perkValue: 2000, perksWithoutValue: 0,
+    billing: { nextClose: '2026-12-05', daysToClose: 20, due: '2026-11-20', daysToDue: 5, closed: true, amount: 9800, openAmount: 4200 },
+    fee: { fee: 3000, state: 'met', payable: 0, periodStart: '2026-03-01', periodEnd: '2027-02-28', chargeMonth: '2027-03', daysLeft: 105, needAmount: 60000, needCount: 12, spent: 84000, count: 61, remainingAmount: 0, remainingCount: 0, note: null },
+    net: 5600, advice: 'good'
+  }]
+};
+const combo = (value) => ({ cardId: 1, card: { id: 1, name: '玉山 Pi 卡', imageUrl: null, color: null, network: 'jcb' }, paymentMethodId: 3, paymentMethod: { id: 3, name: 'LINE Pay', imageUrl: null, color: null }, value });
+EX.cheatsheet = {
+  generatedAt: '2026-11-15T05:00:00.000Z', days: 180,
+  merchants: [{ merchant: '全聯', count: 14, totalAmount: 9800, typicalAmount: 680, usual: { ...combo(0), paymentMethodId: null, paymentMethod: null }, best: { ...combo(34), effectiveRate: 5, titles: ['玉山 Pi 卡 LINE Pay 5%'], needsRegistration: false }, alreadyBest: false }]
+};
+EX.missed = {
+  month: '2026-10', from: '2026-10-01', to: '2026-10-31', transactionCount: 27, earned: 412, possible: 520, missed: 108,
+  items: [{ transactionId: 498, transactionAt: '2026-10-12T04:10:00.000Z', amount: 680, note: '全聯 信義店', used: { ...combo(0), paymentMethodId: null, paymentMethod: null }, better: { ...combo(34), titles: ['玉山 Pi 卡 LINE Pay 5%'], needsRegistration: false }, missed: 34 }]
+};
 EX.recommend = {
   amount: 1000, merchant: '全聯', at: '2026-11-15T05:00:00.000Z', consideredEvents: 6,
   options: [{
     cardId: 2, card: { id: 2, name: '國泰 CUBE', imageUrl: null, color: null, network: 'visa' },
     paymentMethodId: 3, paymentMethod: { id: 3, name: 'LINE Pay', imageUrl: null },
-    totalReward: 30, effectiveRate: 3,
+    totalReward: 30, totalValue: 30, effectiveRate: 3,
     contributions: [{ eventId: 7, title: 'CUBE LINE Pay 3%', rewardType: 'point', reward: 30, cashbackPercent: 3, cashbackFixed: null, capBefore: null, capReachedAfter: null, remainingRewardAfter: null, thresholdMetAfter: true, remainingToThresholdAfter: 0, needsRegistration: false, merchantKeyword: null }],
     missed: []
   }, {
     cardId: 1, card: { id: 1, name: '玉山 Pi 卡', imageUrl: null, color: null, network: 'jcb' },
-    paymentMethodId: null, paymentMethod: null, totalReward: 5, effectiveRate: 0.5,
+    paymentMethodId: null, paymentMethod: null, totalReward: 5, totalValue: 5, effectiveRate: 0.5,
     contributions: [{ eventId: 12, title: '玉山 5%', rewardType: 'cash', reward: 5, cashbackPercent: 5, cashbackFixed: null, capBefore: false, capReachedAfter: true, remainingRewardAfter: 0, thresholdMetAfter: true, remainingToThresholdAfter: 0, needsRegistration: false, merchantKeyword: null }],
     missed: [{ eventId: 15, title: '全聯不回饋活動', reason: 'excludedMerchant', keyword: '全聯', minimumSpend: null }]
-  }]
+  }],
+  split: null, perks: []
 };
 EX.summary = {
   generatedAt: '2026-11-15T05:00:00.000Z', today: '2026-11-15',
@@ -541,6 +627,7 @@ const COMMON_ERRORS = {
   apiKey: [
     [401, 'UNAUTHORIZED', '沒有帶 API 金鑰'],
     [401, 'INVALID_API_KEY', '金鑰錯誤或已停用'],
+    [403, 'INSUFFICIENT_SCOPE', '這把金鑰的權限不包含此操作'],
     [429, 'RATE_LIMITED', '超過每分鐘請求上限（預設 300 次，見 Retry-After）']
   ],
   none: []
@@ -619,6 +706,23 @@ const recommendQuery = [
   q('at', '以這個時間點計算（ISO 8601，預設現在）', { type: 'string', format: 'date-time' }),
   q('limit', '最多回傳幾個組合（1-50，預設 10）', { type: 'integer', default: 10 })
 ];
+const flag = (name, description) => q(name, description, { type: 'string', enum: ['1'] });
+const listQuery = [
+  flag('archived', '1=也列出停用的（active 為 false）'),
+  flag('usage', '1=附交易筆數與最近使用時間，並依使用次數排序'),
+  q('format', 'names=只回名稱陣列，方便捷徑做選單', { type: 'string', enum: ['names'] })
+];
+const comboSchema = (extra = {}) => obj({
+  cardId: int('卡片 ID'), card: ref('CardRef'), paymentMethodId: nullable(int('支付方式 ID；null=直接刷卡')), paymentMethod: nullable(ref('PaymentMethodRef')), value: num('回饋價值（元）'), ...extra
+});
+const bestExtra = { titles: arr(str('適用活動')), needsRegistration: bool('是否有活動還沒登錄') };
+const cheatsheetSchema = obj({
+  generatedAt: dateTime('產生時間'), days: int('往回看幾天'),
+  merchants: arr(obj({
+    merchant: str('商家'), count: int('消費次數'), totalAmount: num('累計金額'), typicalAmount: num('常刷金額（中位數）'),
+    usual: comboSchema(), best: nullable(comboSchema({ effectiveRate: num('回饋率 %'), ...bestExtra })), alreadyBest: bool('平常的刷法是否已是最佳')
+  }, null, '依次數由多到少，最多 15 家'))
+});
 const eventFilterQuery = [
   statusQuery,
   q('q', '關鍵字（標題、說明、備註、商家關鍵字、卡片 / 支付方式名稱，不分大小寫與空白）'),
@@ -632,11 +736,13 @@ const cardFormBody = obj({
   network: str('發卡組織', { enum: ['visa', 'mastercard', 'jcb', 'amex', 'unionpay', 'other'] }),
   tier: str('卡片等級代碼（不屬於該發卡組織時會清空）', { example: 'infinite' }),
   aliases: str('別名（換行分隔）'), note: str('備註'), image: str('卡面圖片檔（multipart，最大 4MB）', { format: 'binary' }),
-  removeImage: bool('true=移除圖片')
+  removeImage: bool('true=移除圖片'), archived: bool('true=停用、false=恢復使用（只用於修改）'),
+  statementDay: int('結帳日 1-31'), dueDay: int('繳款日 1-31'), annualFee: num('年費'), feeMonth: int('幾月收年費 1-12'),
+  feeWaiveAmount: num('刷滿多少免年費'), feeWaiveCount: int('刷滿幾筆免年費'), feeWaiveNote: str('其他免年費條件')
 });
 const pmFormBody = obj({
   name: str('名稱（必填）'), aliases: str('別名（換行分隔）'), note: str('備註'),
-  image: str('圖片檔（multipart，最大 4MB）', { format: 'binary' }), removeImage: bool('true=移除圖片')
+  image: str('圖片檔（multipart，最大 4MB）', { format: 'binary' }), removeImage: bool('true=移除圖片'), archived: bool('true=停用、false=恢復使用（只用於修改）')
 });
 const pointFormBody = obj({
   name: str('名稱（必填）'), issuer: str('發行單位'), currentBalance: num('建立時的初始餘額（僅新增時）'),
@@ -649,7 +755,8 @@ const historyBody = obj({
 const receiptBody = obj({
   periodStart: nullable(date('核對期間起日')), periodEnd: nullable(date('核對期間迄日（含）')),
   receivedAmount: num('實際入帳金額（必填）'), receivedDate: date('入帳日（預設今天）'),
-  expectedAmount: nullable(num('應得回饋；省略時系統依期間自動計算並存為快照')), note: nullable(str('備註'))
+  expectedAmount: nullable(num('應得回饋；省略時系統依期間自動計算並存為快照')), note: nullable(str('備註')),
+  addToPoint: bool('true=同時加進活動設定的點數（新增一筆 earn 紀錄）、false=取消；省略時維持原狀，改金額會一起更新')
 }, ['receivedAmount']);
 
 const perkFields = {
@@ -658,7 +765,7 @@ const perkFields = {
   limits: schemas.Perk.properties.limits, spendRule: schemas.Perk.properties.spendRule, useByRule: schemas.Perk.properties.useByRule,
   startDate: nullable(date('開始日')), endDate: nullable(date('結束日')), remind: bool('開搶前是否推播'), remindMinutes: int('提前幾分鐘（1-10080）'),
   bookUrl: str('登錄 / 預約網址'), sourceUrl: str('資料來源'), sourceKind: schemas.Perk.properties.sourceKind, verifiedAt: nullable(date('內容查核日')),
-  keywords: str('商家關鍵字（換行或逗號分隔）'), note: str('備註')
+  keywords: str('商家關鍵字（換行或逗號分隔）'), note: str('備註'), valuePerUse: nullable(num('每用一次約值多少元'))
 };
 const perkBody = obj({ ...perkFields, cardIds: arr(int('卡片 ID')) });
 const perkImportBody = obj({
@@ -817,12 +924,40 @@ function buildPaths() {
     description: '本月刷卡、本期應得 / 還可拿回饋、待辦提醒（待登錄、即將結束、點數到期…）。',
     response: ref('DashboardSummary'), example: EX.summary
   }));
+  const LISTS = '外部串接：共用清單';
+  const syncNote = '清單沒變時 `version` 與 `ETag` 都不變：下次帶 `If-None-Match: <ETag>` 會回 **304**（沒有內容），適合定時同步。';
+  add('/api/external/lists', 'get', op({
+    tag: LISTS, auth: 'apiKey', summary: '卡片與支付方式清單（一次取得）',
+    description: `MyCashback 是唯一要維護的清單，其他工具讀這個端點同步即可。任何權限的金鑰都能用。\n\n- 請以 \`id\` 當對應鍵：改名不影響，回報交易時也可以直接帶 \`cardId\` / \`paymentMethodId\`。\n- 停用的卡片與支付方式預設不列出。\n- ${syncNote}`,
+    query: listQuery, response: obj({ version: str('清單版本，內容有變才會變'), cards: arr(ref('MasterCard')), paymentMethods: arr(ref('MasterPaymentMethod')) }), example: EX.lists
+  }));
+  add('/api/external/payment-methods', 'get', op({
+    tag: LISTS, auth: 'apiKey', summary: '支付方式清單', description: `任何權限的金鑰都能用。${syncNote}`,
+    query: listQuery, response: obj({ version: str('清單版本'), paymentMethods: arr(ref('MasterPaymentMethod')) }), example: { version: EX.lists.version, paymentMethods: [EX.masterPm] }
+  }));
   add('/api/external/cards', 'get', op({
-    tag: '外部串接：查詢', auth: 'apiKey', summary: '卡片與其回饋活動（含本期使用量）',
-    description: '每張卡附上綁定的活動、完整條件與本期使用量；圖片為絕對網址。',
-    query: [statusQuery],
-    response: obj({ generatedAt: dateTime('產生時間'), cards: arr(obj({ id: int('卡片 ID'), name: str('名稱'), kind: str('類型'), issuer: nullable(str('銀行')), network: nullable(str('組織')), lastFour: nullable(str('末四碼')), color: nullable(str('顏色')), imageUrl: nullable(str('絕對網址')), events: arr(ref('Event')) })) }),
-    example: { generatedAt: '2026-11-15T05:00:00.000Z', cards: [{ id: 1, name: '玉山 Pi 卡', kind: 'credit', issuer: '玉山銀行', network: 'jcb', lastFour: '1234', color: 'hsl(210,70%,55%)', imageUrl: null, events: [EX.event] }] }
+    tag: LISTS, auth: 'apiKey', summary: '卡片清單（可附回饋活動）',
+    description: `預設每張卡附上綁定的活動、完整條件與本期使用量。只要清單就帶 \`events=none\`；「只有清單」權限的金鑰一律不含活動。${syncNote}（附活動時含產生時間，每次都不同。）`,
+    query: [q('events', 'none=不附活動', { type: 'string', enum: ['none'] }), { ...statusQuery, description: `附哪些活動：${statusQuery.description}` }, ...listQuery],
+    response: obj({ generatedAt: dateTime('產生時間（附活動時）'), version: str('清單版本'), cards: arr({ allOf: [ref('MasterCard'), obj({ events: arr(ref('Event')) })] }) }),
+    example: { generatedAt: '2026-11-15T05:00:00.000Z', version: EX.lists.version, cards: [{ ...EX.masterCard, events: [EX.event] }] }
+  }));
+  add('/api/external/cheatsheet', 'get', op({
+    tag: '外部串接：查詢', auth: 'apiKey', summary: '常去的店刷哪張', description: '從近 180 天的交易找出刷過兩次以上的店，以常刷金額計算現在的最佳刷法。card / paymentMethod 為名稱。',
+    response: cheatsheetSchema, example: { ...EX.cheatsheet, merchants: EX.cheatsheet.merchants.map((m) => ({ ...m, usual: { ...m.usual, card: '玉山 Pi 卡' }, best: { ...m.best, card: '玉山 Pi 卡', paymentMethod: 'LINE Pay' } })) }
+  }));
+  add('/api/external/card-review', 'get', op({
+    tag: '外部串接：查詢', auth: 'apiKey', summary: '卡片健檢', description: '近 12 個月每張卡的消費、回饋、權益價值、年費進度、帳單與淨賺。', response: ref('CardReview'), example: EX.review
+  }));
+  add('/mcp', 'post', op({
+    tag: '外部串接：Claude', auth: 'apiKey', summary: 'MCP 端點（Claude 自訂連接器）',
+    description: '讓 Claude 直接查詢與更新這裡的資料。採 MCP Streamable HTTP，無 session，每個請求回一份 JSON。\n\n'
+      + '**設定**：Claude「自訂 → 連接器」新增自訂連接器，網址填 `https://你的網域/mcp`，在 Request headers 加上 `X-API-Key`，值為 API 金鑰。金鑰不能放在網址。\n\n'
+      + '**金鑰權限決定有哪些工具**：`lists` 只有 list_cards_and_payments；`read` 再加 recommend_card、best_cards_for_usual_shops、get_overview、list_perks、list_campaigns、list_transactions、review_cards、list_points；`full` 再加 add_transaction、save_perks、record_perk_result、update_points。',
+    body: obj({ jsonrpc: str('固定 2.0'), id: int('請求編號；通知不帶'), method: str('initialize、ping、tools/list、tools/call'), params: obj({}, null, '依 method 而定') }, ['jsonrpc', 'method'], 'JSON-RPC 2.0 訊息'),
+    bodyExample: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'recommend_card', arguments: { amount: 1000, merchant: '全聯' } } },
+    response: obj({ jsonrpc: str('2.0'), id: int('請求編號'), result: obj({}, null, '結果') }), responseDescription: '200 JSON-RPC 回應；通知回 202、沒有內容',
+    example: { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: '{"amount":1000,"options":[…]}' }], isError: false } }
   }));
   add('/api/external/events', 'get', op({
     tag: '外部串接：查詢', auth: 'apiKey', summary: '回饋活動列表（含本期使用量）',
@@ -891,6 +1026,17 @@ function buildPaths() {
     query: recommendQuery, response: ref('Recommendation'), example: EX.recommend,
     errors: [[400, 'AMOUNT_REQUIRED', '沒有帶 amount']]
   }));
+  add('/api/cashback/cheatsheet', 'get', op({
+    tag: '回饋活動', summary: '常去的店刷哪張', description: '同外部 API `/api/external/cheatsheet`，但 card / paymentMethod 為物件。', response: cheatsheetSchema, example: EX.cheatsheet
+  }));
+  add('/api/cashback/missed', 'get', op({
+    tag: '回饋核對', summary: '漏拿檢討', description: '把整個月的交易依時間順序重算，每筆改用當下最佳的刷法，與實際拿到的回饋比較；活動上限不會重複計算。',
+    query: [q('month', '月份 YYYY-MM（預設本月）'), q('switch', 'card=只換卡片、支付方式不變（預設）；any=支付方式也可以換', { type: 'string', enum: ['card', 'any'], default: 'card' })],
+    response: obj({
+      month: str('月份'), from: date('起日'), to: date('迄日'), transactionCount: int('交易筆數'), earned: num('實際回饋（元）'), possible: num('每筆都用當下最佳刷法可拿'), missed: num('少拿'),
+      items: arr(obj({ transactionId: int('交易 ID'), transactionAt: dateTime('時間'), amount: num('金額'), note: nullable(str('備註')), used: comboSchema(), better: comboSchema(bestExtra), missed: num('少拿多少') }, null, '少拿最多的在前，最多 50 筆'))
+    }), example: EX.missed, errors: [[400, 'INVALID_MONTH', '月份格式錯誤']]
+  }));
   add('/api/cashback/rewards-audit', 'get', op({
     tag: '回饋核對', summary: '回饋核對（應得 vs 實際入帳）',
     description: '依交易紀錄計算每個活動在指定區間「應得」的回饋，附上計入 / 排除的交易明細，以及與該區間重疊的入帳紀錄，用來核對銀行有沒有少給。\n\n'
@@ -914,7 +1060,7 @@ function buildPaths() {
   add('/api/cashback/{id}/receipts', 'post', op({
     tag: '回饋核對', status: 201, summary: '記錄實際入帳', description: '沒帶 expectedAmount 時，系統依 periodStart~periodEnd 計算應得回饋並存成快照，之後交易變動不會改到這筆紀錄。',
     params: [evIdParam], body: receiptBody, bodyExample: { periodStart: '2026-10-01', periodEnd: '2026-10-31', receivedAmount: 280, receivedDate: '2026-11-20', note: '帳單回饋' },
-    response: ref('Receipt'), example: EX.receipt, errors: [evNotFound, [400, 'RECEIVED_AMOUNT_REQUIRED', '沒有實際入帳金額'], [400, 'DATE_RANGE_INVALID', '迄日早於起日']]
+    response: ref('Receipt'), example: EX.receipt, errors: [evNotFound, [400, 'RECEIVED_AMOUNT_REQUIRED', '沒有實際入帳金額'], [400, 'DATE_RANGE_INVALID', '迄日早於起日'], [400, 'POINT_NOT_LINKED', 'addToPoint 但活動沒有設定點數']]
   }));
   const ridParam = pathParam('rid', '入帳紀錄 ID');
   add('/api/cashback/{id}/receipts/{rid}', 'put', op({
@@ -965,18 +1111,18 @@ function buildPaths() {
 
   // ── API keys ──
   const keyIdParam = pathParam('keyId', 'API 金鑰 ID');
-  add('/api/transactions/api-keys', 'get', op({ tag: 'API 金鑰', summary: '列出 API 金鑰', description: '只回傳遮罩後的金鑰。', response: arr(ref('ApiKey')), example: [{ id: 1, name: '記帳 App', keyMask: 'mcb_…x9Zk', isActive: true, lastUsedAt: '2026-11-15T05:05:01.000Z', createdAt: '2026-10-01T00:00:00.000Z' }] }));
+  add('/api/transactions/api-keys', 'get', op({ tag: 'API 金鑰', summary: '列出 API 金鑰', description: '只回傳遮罩後的金鑰。', response: arr(ref('ApiKey')), example: [{ id: 1, name: '記帳 App', keyMask: 'mcb_…x9Zk', scope: 'full', isActive: true, lastUsedAt: '2026-11-15T05:05:01.000Z', createdAt: '2026-10-01T00:00:00.000Z' }] }));
   add('/api/transactions/api-keys', 'post', op({
-    tag: 'API 金鑰', status: 201, summary: '建立 API 金鑰', description: '**明碼 token 只會在這次回應出現一次**，之後只存 SHA-256 雜湊，無法再查看。外部串接（/api/ingest/*、/api/external/*）都用這把金鑰。',
-    body: obj({ name: str('名稱（最多 120 字）') }, ['name']), bodyExample: { name: '記帳 App' },
+    tag: 'API 金鑰', status: 201, summary: '建立 API 金鑰', description: '**明碼 token 只會在這次回應出現一次**，之後只存 SHA-256 雜湊，無法再查看。外部串接（/api/ingest/*、/api/external/*、/mcp）都用這把金鑰；`scope` 省略時為 full。',
+    body: obj({ name: str('名稱（最多 120 字）'), scope: schemas.ApiKey.properties.scope }, ['name']), bodyExample: { name: '記帳 App', scope: 'full' },
     response: { allOf: [ref('ApiKey'), obj({ token: str('完整金鑰，請立即保存') })] },
-    example: { id: 2, name: '記帳 App', keyMask: 'mcb_…x9Zk', isActive: true, lastUsedAt: null, createdAt: '2026-11-15T05:00:00.000Z', token: 'mcb_8c1Vw0…完整 43 字元…x9Zk' },
-    errors: [[400, 'NAME_REQUIRED', '沒有名稱'], [400, 'NAME_TOO_LONG', '名稱過長']]
+    example: { id: 2, name: '記帳 App', keyMask: 'mcb_…x9Zk', scope: 'full', isActive: true, lastUsedAt: null, createdAt: '2026-11-15T05:00:00.000Z', token: 'mcb_8c1Vw0…完整 43 字元…x9Zk' },
+    errors: [[400, 'NAME_REQUIRED', '沒有名稱'], [400, 'NAME_TOO_LONG', '名稱過長'], [400, 'INVALID_SCOPE', 'scope 不是 full / read / lists']]
   }));
   add('/api/transactions/api-keys/{keyId}', 'put', op({
-    tag: 'API 金鑰', summary: '改名 / 啟用 / 停用金鑰', params: [keyIdParam], body: obj({ name: str('新名稱'), isActive: bool('啟用狀態') }),
-    bodyExample: { isActive: false }, response: ref('ApiKey'), example: { id: 2, name: '記帳 App', keyMask: 'mcb_…x9Zk', isActive: false, lastUsedAt: null, createdAt: '2026-11-15T05:00:00.000Z' },
-    errors: [[404, 'NOT_FOUND', '找不到此金鑰']]
+    tag: 'API 金鑰', summary: '改名 / 改權限 / 啟用 / 停用金鑰', params: [keyIdParam], body: obj({ name: str('新名稱'), scope: schemas.ApiKey.properties.scope, isActive: bool('啟用狀態') }),
+    bodyExample: { isActive: false }, response: ref('ApiKey'), example: { id: 2, name: '記帳 App', keyMask: 'mcb_…x9Zk', scope: 'full', isActive: false, lastUsedAt: null, createdAt: '2026-11-15T05:00:00.000Z' },
+    errors: [[404, 'NOT_FOUND', '找不到此金鑰'], [400, 'INVALID_SCOPE', 'scope 不是 full / read / lists']]
   }));
   add('/api/transactions/api-keys/{keyId}', 'delete', op({ tag: 'API 金鑰', summary: '刪除金鑰', description: '使用此金鑰的呼叫會立即失效。', params: [keyIdParam], errors: [[404, 'NOT_FOUND', '找不到此金鑰']] }));
 
@@ -1109,7 +1255,7 @@ function buildPaths() {
 
   // ── Cards & payment methods ──
   const cardIdParam = pathParam('id', '卡片 ID');
-  add('/api/tags/cards', 'get', op({ tag: '卡片與支付方式', summary: '列出卡片', description: '不含完整卡號（需另呼叫 /pan）。', response: arr(ref('Card')), example: [EX.card] }));
+  add('/api/tags/cards', 'get', op({ tag: '卡片與支付方式', summary: '列出卡片', description: '不含完整卡號（需另呼叫 /pan），包含停用的。**也可用 API 金鑰呼叫**（任何權限）；給外部工具建議改用 `/api/external/lists`，欄位較精簡、支援 304。', response: arr(ref('Card')), example: [EX.card] }));
   add('/api/tags/cards', 'post', op({
     tag: '卡片與支付方式', status: 201, summary: '新增卡片', description: '可用 multipart/form-data 上傳卡面。', body: cardFormBody, multipart: true,
     bodyExample: { name: '玉山 Pi 卡', kind: 'credit', issuer: '玉山銀行', network: 'jcb', pan: '3560 1234 5678 1234', aliases: 'Pi卡' },
@@ -1128,7 +1274,7 @@ function buildPaths() {
     errors: [[404, 'NOT_FOUND', '找不到此卡片'], [404, 'NO_PAN_STORED', '尚未儲存完整卡號']]
   }));
   const pmIdParam = pathParam('id', '支付方式 ID');
-  add('/api/tags/payment-methods', 'get', op({ tag: '卡片與支付方式', summary: '列出支付方式', response: arr(ref('PaymentMethod')), example: [EX.pm] }));
+  add('/api/tags/payment-methods', 'get', op({ tag: '卡片與支付方式', summary: '列出支付方式', description: '包含停用的。**也可用 API 金鑰呼叫**（任何權限）。', response: arr(ref('PaymentMethod')), example: [EX.pm] }));
   add('/api/tags/payment-methods', 'post', op({
     tag: '卡片與支付方式', status: 201, summary: '新增支付方式', body: pmFormBody, multipart: true, bodyExample: { name: 'LINE Pay', aliases: 'LINEPAY' },
     response: ref('PaymentMethod'), example: EX.pm, errors: [[400, 'NAME_REQUIRED', '沒有名稱'], [409, 'DUPLICATE_NAME', '名稱重複']]
@@ -1143,6 +1289,9 @@ function buildPaths() {
 
   // ── AI ──
   const aiErrors = [[503, 'GEMINI_NOT_CONFIGURED', '尚未設定 Gemini 金鑰'], [502, 'AI_PARSE_FAILED', 'AI 回傳非 JSON']];
+  add('/api/tags/cards/review', 'get', op({
+    tag: '卡片與支付方式', summary: '卡片健檢', description: '近 12 個月每張使用中的信用卡 / 簽帳卡：消費、回饋、權益價值、年費進度、帳單與淨賺。', response: ref('CardReview'), example: EX.review
+  }));
   add('/api/tags/cards/tier-suggestion', 'get', op({
     tag: '卡片與支付方式', summary: '從名稱判斷卡片等級', description: '例如「LINE Pay VISA 無限卡」→ VISA 無限卡。判斷不出來時為 null。',
     query: [q('name', '卡片名稱'), q('aliases', '別名'), q('network', '已選的發卡組織；帶入時只在該組織內判斷')],
@@ -1241,6 +1390,17 @@ function buildPaths() {
   }));
   add('/api/ai/keys/{id}', 'delete', op({ tag: 'AI', summary: '刪除 Gemini 金鑰', description: '刪掉使用中的金鑰時，自動改用下一把。', params: [aiKeyId], errors: [[404, 'NOT_FOUND', '找不到此金鑰']] }));
 
+  // ── Export ──
+  add('/api/export/transactions.csv', 'get', op({
+    tag: '匯出', summary: '匯出交易 CSV', description: '篩選條件同交易列表，最多 50,000 筆；UTF-8（含 BOM），附每筆估計回饋與適用活動。',
+    query: txnFilterQuery, response: str('CSV 內容'), responseDescription: '`text/csv` 檔案下載', example: '時間,卡片,末四碼,支付方式,金額,…\n2026-11-15 13:05,玉山 Pi 卡,1234,LINE Pay,1280,…'
+  }));
+  add('/api/export/backup.json', 'get', op({
+    tag: '匯出', summary: '匯出完整備份', description: '卡片、支付方式、活動、交易、入帳、點數與權益。不含完整卡號、API 金鑰與 Gemini 金鑰。',
+    response: obj({ app: str('MyCashback'), format: int('格式版本'), exportedAt: dateTime('匯出時間'), cards: arr(obj({})), paymentMethods: arr(obj({})), events: arr(obj({})), transactions: arr(obj({})), receipts: arr(obj({})), points: arr(obj({})), perks: arr(obj({})) }),
+    responseDescription: 'JSON 檔案下載', example: { app: 'MyCashback', format: 1, exportedAt: '2026-11-15T05:00:00.000Z', cards: [], paymentMethods: [], events: [], transactions: [], receipts: [], points: [], perks: [] }
+  }));
+
   // ── Push ──
   add('/api/fcm/token', 'post', op({
     tag: '推播', summary: '註冊裝置推播 Token', description: '前端取得 FCM token 後呼叫；同一 token 重送會更新擁有者與裝置資訊。',
@@ -1255,9 +1415,11 @@ function buildPaths() {
 }
 
 const TAGS = [
+  { name: '外部串接：共用清單', description: '卡片與支付方式只在 MyCashback 維護，其他工具用 API 金鑰讀取。' },
   { name: '外部串接：回報交易', description: '給記帳系統 / 自動化工具寫入交易，使用 API 金鑰認證。' },
   { name: '外部串接：回報權益', description: '給 AI 助理 / 自動化工具更新卡片權益與搶到的結果，使用 API 金鑰認證。' },
   { name: '外部串接：查詢', description: '給捷徑、試算表、自建工具讀取資料，使用 API 金鑰認證。' },
+  { name: '外部串接：Claude', description: '讓 Claude 以自訂連接器（MCP）連進來，使用 API 金鑰認證。' },
   { name: '首頁', description: 'App 首頁總覽（Session）。' },
   { name: '回饋活動', description: '活動的新增、修改、複製、登錄與刷卡建議（Session）。' },
   { name: '回饋核對', description: '應得回饋 vs 實際入帳（Session）。' },
@@ -1267,6 +1429,7 @@ const TAGS = [
   { name: '卡片與支付方式', description: '活動與交易綁定的卡片 / 支付方式（Session）。' },
   { name: '卡片權益', description: '卡片等級帶出的權益：開搶時間、剩餘次數、使用期限（Session）。' },
   { name: 'AI', description: 'Gemini 解析與搜尋（Session）。' },
+  { name: '匯出', description: '下載自己的資料（Session）。' },
   { name: '推播', description: 'FCM 裝置註冊（Session）。' },
   { name: '登入', description: 'Firebase 登入與 Session。' },
   { name: '系統', description: '健康檢查、PWA 與文件。' }
@@ -1282,7 +1445,8 @@ function buildSpec({ baseUrl = '' } = {}) {
         '信用卡回饋、交易紀錄與點數管理 API。所有日期計算以伺服器時區（APP_TIMEZONE，預設 Asia/Taipei）為準。',
         '',
         '## 認證',
-        '- **API 金鑰**（外部串接）：在 App「設定 → API 金鑰」建立，呼叫時帶 `Authorization: Bearer <token>`（或 `X-API-Key: <token>`）。可用於 `/api/ingest/*` 與 `/api/external/*`。每把金鑰每分鐘最多 300 次請求。',
+        '- **API 金鑰**（外部串接）：在 App「設定 → API 金鑰」建立，呼叫時帶 `Authorization: Bearer <token>`（或 `X-API-Key: <token>`）。可用於 `/api/external/*`、`/api/ingest/*`、`/mcp`，以及 `GET /api/tags/cards`、`GET /api/tags/payment-methods`。每把金鑰每分鐘最多 300 次請求。',
+        '- **金鑰權限**：`full` 讀取與回報；`read` 只能讀取；`lists` 只能讀卡片與支付清單。權限不足回 403 `INSUFFICIENT_SCOPE`。',
         '- **Session Cookie**（App 內部）：登入後瀏覽器自動帶 `session` Cookie。其餘 `/api/*` 都屬此類，外部程式請改用上面的 API 金鑰端點。',
         '',
         '## 錯誤格式',

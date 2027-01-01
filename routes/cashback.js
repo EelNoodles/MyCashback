@@ -8,6 +8,8 @@ const router = express.Router();
 // Static paths first so they are never captured by "/:id".
 router.get('/rewards-audit', ctrl.rewardsAudit);
 router.get('/recommend', ctrl.recommend);
+router.get('/cheatsheet', ctrl.cheatsheet);
+router.get('/missed', ctrl.missed);
 router.get('/receipts', ctrl.listReceipts);
 
 router.get('/', ctrl.list);

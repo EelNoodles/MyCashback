@@ -58,6 +58,19 @@
     return types.size === 1 ? F.reward(o.totalReward, Array.from(types)[0], { sign: true }) : F.money(o.totalReward, { sign: true });
   }
 
+  /** Shown when paying in parts beats the best single payment. */
+  function splitBlock(s) {
+    if (!s) return '';
+    return `<section class="card card-pad">
+      <div class="flex items-start justify-between gap-3"><h2 class="text-[15px] font-bold">拆成 ${s.parts.length} 筆更划算</h2><div class="shrink-0 font-bold money text-emerald-600 dark:text-emerald-400">多 ${F.money(s.gain)}</div></div>
+      <div class="mt-1">${s.parts.map((p) => `<div class="flex items-center justify-between gap-3 py-2">
+        <span class="min-w-0"><span class="block font-semibold money">${F.money(p.amount)}</span><span class="mt-1 flex flex-wrap items-center gap-1.5">${payWith(p)}${p.needsRegistration ? '<span class="badge badge-rose">需登錄</span>' : ''}</span></span>
+        <span class="shrink-0 text-sm font-semibold money ${p.value > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'faint'}">${F.money(p.value, { sign: true })}</span></div>`).join('')}</div>
+      <p class="mt-1 text-[12px] muted">店家願意分開結帳才適用；有些活動不允許拆單，先看活動條款。</p>
+    </section>`;
+  }
+  const payWith = (x) => `${A.payTag(x.card)}${x.paymentMethod ? `<span class="faint">+</span>${A.payTag(x.paymentMethod)}` : '<span class="text-xs muted">直接刷卡</span>'}`;
+
   function optionCard(o, idx, amount) {
     const best = idx === 0 && o.totalReward > 0;
     const missed = o.missed.length
@@ -73,7 +86,7 @@
         </div>
         <div class="shrink-0 text-right">
           <div class="text-xl font-extrabold money ${o.totalReward > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'faint'}">${esc(totalText(o))}</div>
-          <div class="text-[12px] muted">回饋率 ${F.num(o.effectiveRate)}%</div>
+          <div class="text-[12px] muted">${o.totalValue !== o.totalReward ? `約值 ${F.money(o.totalValue)}・` : ''}回饋率 ${F.num(o.effectiveRate)}%</div>
         </div>
       </div>
       ${o.contributions.length ? `<ul class="mt-2 border-t border-slate-100 pt-1 dark:border-slate-800">${o.contributions.map(contributionLine).join('')}</ul>` : ''}
@@ -112,7 +125,7 @@
       const head = data.options[0].totalReward > 0
         ? `<p class="px-1 text-[13px] muted">比較了 ${data.consideredEvents} 個進行中活動，依這筆可多拿的回饋排序</p>`
         : '<div class="error-box !border-amber-200 !bg-amber-50 !text-amber-800 dark:!bg-amber-500/10 dark:!text-amber-300">這筆在所有活動都拿不到額外回饋（可能已滿額或不符條件），以下列出原因。</div>';
-      results.innerHTML = perks + head + data.options.map((o, i) => optionCard(o, i, amount)).join('');
+      results.innerHTML = perks + splitBlock(data.split) + head + data.options.map((o, i) => optionCard(o, i, amount)).join('');
     } catch (err) {
       if (seq !== state.seq) return;
       results.innerHTML = `<div class="card">${A.errorState(err)}</div>`;
@@ -159,6 +172,85 @@
     }
   });
 
+  // ─── Views ───
+  const $ = (id) => document.getElementById(id);
+  function setView(view) {
+    state.view = view;
+    A.setPressed($('views'), '[data-view]', view, 'view');
+    document.querySelectorAll('[data-panel]').forEach((el) => { el.hidden = el.dataset.panel !== view; });
+    if (view === 'shops' && !state.shops) loadShops();
+    if (view === 'missed' && !state.missed) loadMissed();
+  }
+  $('views').addEventListener('click', (e) => { const b = e.target.closest('[data-view]'); if (b) setView(b.dataset.view); });
+
+  function shopRow(m, i) {
+    const now = m.best
+      ? `<span class="mt-1.5 flex flex-wrap items-center gap-1.5">${payWith(m.best)}</span>
+        ${m.alreadyBest ? '' : `<span class="mt-1 block text-[13px] muted">平常刷 ${esc([m.usual.card.name, m.usual.paymentMethod && m.usual.paymentMethod.name].filter(Boolean).join('＋'))}，只有 ${F.money(m.usual.value)}</span>`}`
+      : '<span class="mt-1 block text-[13px] muted">目前沒有適用的回饋活動</span>';
+    return `<button type="button" class="row row-tap w-full !items-start text-left" data-shop="${i}">
+      <span class="min-w-0 flex-1"><span class="flex flex-wrap items-center gap-1.5"><span class="break-words text-[15px] font-semibold">${esc(m.merchant)}</span>${m.best && m.alreadyBest ? '<span class="badge badge-green">平常就刷對了</span>' : ''}${m.best && m.best.needsRegistration ? '<span class="badge badge-rose">需登錄</span>' : ''}</span>
+        <span class="block text-[12px] muted">${m.count} 次・常刷 ${F.money(m.typicalAmount, { decimals: 0 })}</span>${now}</span>
+      ${m.best ? `<span class="shrink-0 text-right"><span class="block font-bold money text-emerald-600 dark:text-emerald-400">${F.money(m.best.value, { sign: true })}</span><span class="block text-[12px] muted">${F.num(m.best.effectiveRate)}%</span></span>` : ''}
+    </button>`;
+  }
+  async function loadShops() {
+    const el = $('shops');
+    el.innerHTML = A.skeletonRows(4, 'h-20');
+    try {
+      state.shops = (await A.get('/cashback/cheatsheet')).merchants;
+      el.innerHTML = state.shops.length
+        ? `<p class="px-1 text-[13px] muted">近半年刷過兩次以上的店，以你常刷的金額計算現在怎麼刷最划算。</p><div class="card overflow-hidden"><div class="list">${state.shops.map(shopRow).join('')}</div></div>`
+        : `<div class="card">${A.emptyState('store', '還看不出常去哪些店', '交易的備註有寫商家，同一家刷過兩次就會出現在這裡')}</div>`;
+    } catch (err) { el.innerHTML = `<div class="card">${A.errorState(err)}</div>`; }
+  }
+  $('shops').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-shop]');
+    if (!b) return;
+    const m = state.shops[Number(b.dataset.shop)];
+    amountEl.value = m.typicalAmount;
+    merchantEl.value = m.merchant;
+    setView('now');
+    window.scrollTo(0, 0);
+    run();
+  });
+
+  const monthEl = $('missedMonth');
+  monthEl.value = F.inputDate(new Date()).slice(0, 7);
+  monthEl.max = monthEl.value;
+  function missedRow(x) {
+    return `<a class="row row-tap !items-start" href="${A.url(`/transactions?open=${x.transactionId}`)}">
+      <span class="min-w-0 flex-1"><span class="block truncate text-[15px] font-semibold">${esc(x.note || '（無備註）')}</span>
+        <span class="block text-[12px] muted">${F.date(x.transactionAt)}・${F.money(x.amount)}・用 ${esc([x.used.card.name, x.used.paymentMethod && x.used.paymentMethod.name].filter(Boolean).join('＋'))} 拿 ${F.money(x.used.value)}</span>
+        <span class="mt-1.5 flex flex-wrap items-center gap-1.5"><span class="text-[13px] muted">改用</span>${payWith(x.better)}${x.better.needsRegistration ? '<span class="badge badge-rose">需登錄</span>' : ''}</span></span>
+      <span class="shrink-0 text-right"><span class="block text-[12px] muted">少拿</span><span class="block font-bold money text-amber-600 dark:text-amber-400">${F.money(x.missed)}</span></span>
+    </a>`;
+  }
+  async function loadMissed() {
+    const el = $('missed');
+    const seq = state.missedSeq = (state.missedSeq || 0) + 1;
+    el.innerHTML = A.skeletonRows(3, 'h-24');
+    try {
+      const d = await A.get(`/cashback/missed?month=${encodeURIComponent(monthEl.value)}&switch=${state.switch || 'card'}`);
+      if (seq !== state.missedSeq) return;
+      state.missed = d;
+      const stat = (label, n, cls = '') => `<div><div class="stat-label">${label}</div><div class="text-lg font-bold money ${cls}">${F.money(n, { decimals: 0 })}</div></div>`;
+      el.innerHTML = !d.transactionCount
+        ? `<div class="card">${A.emptyState('receipt', '這個月沒有交易')}</div>`
+        : `<section class="card card-pad"><div class="grid grid-cols-3 gap-2">${stat('拿到', d.earned)}${stat('刷對可拿', d.possible)}${stat('少拿', d.missed, d.missed >= 1 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400')}</div></section>
+          ${d.items.length ? `<div class="card overflow-hidden"><div class="list">${d.items.map(missedRow).join('')}</div></div>` : `<div class="card">${A.emptyState('check-circle', '每一筆都刷對了', `${d.transactionCount} 筆交易沒有更好的刷法`)}</div>`}
+          <p class="px-1 text-[12px] muted">依時間順序重算，每個活動的上限只會用一次。${state.switch === 'any' ? '店家不一定收其他支付方式，僅供參考。' : ''}</p>`;
+    } catch (err) { if (seq === state.missedSeq) el.innerHTML = `<div class="card">${A.errorState(err)}</div>`; }
+  }
+  monthEl.addEventListener('change', () => { if (monthEl.value) loadMissed(); });
+  $('missedSwitch').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-switch]');
+    if (!b) return;
+    state.switch = b.dataset.switch;
+    A.setPressed($('missedSwitch'), '[data-switch]', state.switch, 'switch');
+    loadMissed();
+  });
+
   async function loadAux() {
     try {
       const [{ pms }, events, txns] = await Promise.all([
@@ -177,6 +269,7 @@
   }
 
   loadAux();
+  setView(['shops', 'missed'].includes(params.get('view')) ? params.get('view') : 'now');
   if (amountEl.value) run(); else intro();
-  if (!amountEl.value && window.matchMedia('(min-width: 768px)').matches) amountEl.focus();
+  if (state.view === 'now' && !amountEl.value && window.matchMedia('(min-width: 768px)').matches) amountEl.focus();
 })();

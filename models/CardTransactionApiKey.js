@@ -29,6 +29,12 @@ module.exports = (sequelize, DataTypes) => {
       allowNull: false,
       defaultValue: true
     },
+    scope: {
+      type: DataTypes.STRING(10),
+      allowNull: false,
+      defaultValue: 'full',
+      comment: 'full=讀取與回報、read=只能讀取、lists=只能讀卡片與支付方式清單'
+    },
     lastUsedAt: { type: DataTypes.DATE, allowNull: true }
   }, {
     tableName: 'card_transaction_api_keys',

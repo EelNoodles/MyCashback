@@ -8,6 +8,8 @@ const { encryptSecret, decryptSecret } = require('../config/crypto');
 const E = require('../services/rewardEngine');
 const { normalizeTier, tierLabel, suggestTier } = require('../services/cardTiers');
 const { offersFor } = require('../services/perkService');
+const { cardReview } = require('../services/cardReview');
+const V = require('../utils/validate');
 
 function aliasesText(v) {
   const list = E.parseMerchantKeywords(v);
@@ -43,11 +45,32 @@ function normalisePan(raw) {
   return digits;
 }
 
+/** Statement and annual-fee settings present in `body`, validated. */
+function planFields(body) {
+  const out = {};
+  const int = (k, max) => { if (V.has(body, k)) out[k] = V.intOrNull(body[k], k, { min: 1, max }); };
+  int('statementDay', 31);
+  int('dueDay', 31);
+  int('feeMonth', 12);
+  int('feeWaiveCount', 10000);
+  if (V.has(body, 'annualFee')) out.annualFee = V.numberOrNull(body.annualFee, 'annualFee', { min: 0, max: 1e7 });
+  if (V.has(body, 'feeWaiveAmount')) out.feeWaiveAmount = V.numberOrNull(body.feeWaiveAmount, 'feeWaiveAmount', { min: 1, max: 1e9 });
+  if (V.has(body, 'feeWaiveNote')) out.feeWaiveNote = V.trimOrNull(body.feeWaiveNote, 200);
+  return out;
+}
+
+/** `archived: true` retires a card or payment method, `false` brings it back. */
+function archiveField(body, row) {
+  if (!V.has(body, 'archived')) return {};
+  return { archivedAt: V.bool(body.archived) ? row.archivedAt || new Date() : null };
+}
+
 function cardToPublic(card) {
   const o = card.toJSON();
   const hasPan = !!o.pan;
   delete o.pan;
   o.hasPan = hasPan;
+  for (const k of ['annualFee', 'feeWaiveAmount']) o[k] = o[k] == null ? null : Number(o[k]);
   o.tierLabel = tierLabel(o.network, o.tier);
   return o;
 }
@@ -111,7 +134,8 @@ exports.createCard = async (req, res, next) => {
       imageUrl,
       color: pickColorFromName(String(name)),
       aliases: aliasesText(req.body.aliases),
-      note: note || null
+      note: note || null,
+      ...planFields(req.body)
     });
     res.status(201).json(cardToPublic(card));
   } catch (err) {
@@ -138,6 +162,7 @@ exports.updateCard = async (req, res, next) => {
     if (tier !== undefined || network !== undefined) card.tier = normalizeTier(card.network, tier === undefined ? card.tier : tier);
     if (note !== undefined) card.note = note || null;
     if (req.body.aliases !== undefined) card.aliases = aliasesText(req.body.aliases);
+    Object.assign(card, planFields(req.body), archiveField(req.body, card));
     if (name !== undefined && !String(name).trim()) return res.status(400).json({ error: 'NAME_REQUIRED', message: '請輸入名稱' });
     if (req.body.removePan === true || req.body.removePan === 'true') {
       card.pan = null;
@@ -211,6 +236,11 @@ exports.getCardPan = async (req, res, next) => {
   } catch (err) { next(err); }
 };
 
+// GET /api/tags/cards/review — what each card costs and brings in
+exports.reviewCards = V.ah(async (req, res) => {
+  res.json(await cardReview(req.user.id));
+});
+
 // ---------- Payment methods ----------
 exports.listPaymentMethods = async (req, res, next) => {
   try {
@@ -269,6 +299,7 @@ exports.updatePaymentMethod = async (req, res, next) => {
     if (name !== undefined) pm.name = String(name).trim();
     if (note !== undefined) pm.note = note || null;
     if (req.body.aliases !== undefined) pm.aliases = aliasesText(req.body.aliases);
+    Object.assign(pm, archiveField(req.body, pm));
 
     if (req.file) {
       if (pm.imageUrl && pm.imageUrl.startsWith('/uploads/')) {

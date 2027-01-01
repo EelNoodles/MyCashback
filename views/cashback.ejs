@@ -143,6 +143,7 @@
               <select name="rewardType" class="select"><option value="cash">現金</option><option value="point">點數</option><option value="coupon">折價券</option><option value="other">其他</option></select>
             </label>
           </div>
+          <label class="field" id="pointField" hidden><span class="label">發哪一種點數</span><select name="pointId" class="select"></select><span class="hint">選了之後，「刷哪張」會用每點價值比較，入帳也能直接加進點數。</span></label>
           <label class="field"><span class="label">每期回饋上限</span><input name="maxReward" type="number" inputmode="decimal" step="0.01" min="0" class="input" placeholder="不限"></label>
           <div>
             <label class="field"><span class="label">門檻金額</span><input name="minimumSpend" type="number" inputmode="decimal" step="0.01" min="0" class="input" placeholder="無門檻"></label>
@@ -233,6 +234,7 @@
           <label class="field"><span class="label">核對期間起</span><input name="periodStart" type="date" class="input"></label>
           <label class="field"><span class="label">迄（含）</span><input name="periodEnd" type="date" class="input"></label>
         </div>
+        <label class="check" id="addToPointWrap" hidden><input type="checkbox" name="addToPoint"><span class="text-sm" id="addToPointText"></span></label>
         <label class="field"><span class="label">備註</span><input name="note" class="input" maxlength="500" placeholder="例如：11 月帳單折抵"></label>
         <div class="error-box" id="receiptError" hidden></div>
       </form>

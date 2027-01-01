@@ -12,6 +12,7 @@ const { genToken, sha256Hex, maskKey } = require('../config/crypto');
 const E = require('../services/rewardEngine');
 const svc = require('../services/cashbackCycleService');
 const V = require('../utils/validate');
+const { SCOPES } = require('../middleware/apiKeyAuth');
 
 const CARD_ATTRS = ['id', 'name', 'imageUrl', 'network', 'color', 'lastFour'];
 const PM_ATTRS = ['id', 'name', 'imageUrl', 'color'];
@@ -89,13 +90,19 @@ function nameKeys(row) {
 }
 
 /**
- * Card lookup order: exact name → case/whitespace-insensitive name or alias
+ * Card lookup order: cardId (from the shared lists, so renaming a card never
+ * breaks a caller) → exact name → case/whitespace-insensitive name or alias
  * → card last four digits. Ambiguous last-four matches are rejected.
  */
-async function resolveCard(userId, { cardName, cardLastFour }) {
+async function resolveCard(userId, { cardId, cardName, cardLastFour }) {
+  if (V.idParam(cardId)) {
+    const byId = await Card.findOne({ where: { id: V.idParam(cardId), userId } });
+    if (byId) return byId;
+    throw V.httpError(422, 'CARD_NOT_FOUND', `找不到 ID 為 ${cardId} 的卡片，請重新讀取 /api/external/lists`);
+  }
   const name = String(cardName || '').trim();
   const last4 = String(cardLastFour || '').replace(/\D/g, '');
-  if (!name && !last4) throw V.httpError(400, 'CARD_NAME_REQUIRED', '需提供 cardName（或 cardLastFour）');
+  if (!name && !last4) throw V.httpError(400, 'CARD_NAME_REQUIRED', '需提供 cardId、cardName 或 cardLastFour');
   const cards = await Card.findAll({ where: { userId }, attributes: ['id', 'name', 'aliases', 'lastFour'] });
   if (name) {
     const exact = cards.find((c) => c.name === name);
@@ -113,7 +120,12 @@ async function resolveCard(userId, { cardName, cardLastFour }) {
     { knownCards: cards.map((c) => c.name).sort() });
 }
 
-async function resolvePaymentMethod(userId, paymentMethodName) {
+async function resolvePaymentMethod(userId, { paymentMethodId, paymentMethodName }) {
+  if (V.idParam(paymentMethodId)) {
+    const byId = await PaymentMethod.findOne({ where: { id: V.idParam(paymentMethodId), userId } });
+    if (byId) return byId;
+    throw V.httpError(422, 'PAYMENT_METHOD_NOT_FOUND', `找不到 ID 為 ${paymentMethodId} 的支付方式，請重新讀取 /api/external/lists`);
+  }
   const name = paymentMethodName != null ? String(paymentMethodName).trim() : '';
   if (!name) return null;
   const pms = await PaymentMethod.findAll({ where: { userId }, attributes: ['id', 'name', 'aliases'] });
@@ -201,14 +213,14 @@ async function ingestOne(userId, body) {
   }
 
   const card = await resolveCard(userId, b);
-  const pm = await resolvePaymentMethod(userId, b.paymentMethodName);
+  const pm = await resolvePaymentMethod(userId, b);
   try {
     const created = await CardTransaction.create({
       userId,
       cardId: card.id,
       paymentMethodId: pm ? pm.id : null,
       rawCardName: V.trimOrNull(b.cardName, 120) || card.name,
-      rawPaymentMethodName: V.trimOrNull(b.paymentMethodName, 120),
+      rawPaymentMethodName: V.trimOrNull(b.paymentMethodName, 120) || (pm ? pm.name : null),
       amount,
       transactionAt,
       note: V.trimOrNull(b.note, 255),
@@ -294,15 +306,15 @@ exports.ingestUpdate = async (req, res, next) => {
   try {
     const row = await findByRef(req.user.id, req.params.externalRef);
     const b = req.body || {};
-    if (V.has(b, 'cardName') || V.has(b, 'cardLastFour')) {
+    if (V.has(b, 'cardId') || V.has(b, 'cardName') || V.has(b, 'cardLastFour')) {
       const card = await resolveCard(req.user.id, b);
       row.cardId = card.id;
       row.rawCardName = V.trimOrNull(b.cardName, 120) || card.name;
     }
-    if (V.has(b, 'paymentMethodName')) {
-      const pm = await resolvePaymentMethod(req.user.id, b.paymentMethodName);
+    if (V.has(b, 'paymentMethodId') || V.has(b, 'paymentMethodName')) {
+      const pm = await resolvePaymentMethod(req.user.id, b);
       row.paymentMethodId = pm ? pm.id : null;
-      row.rawPaymentMethodName = V.trimOrNull(b.paymentMethodName, 120);
+      row.rawPaymentMethodName = V.trimOrNull(b.paymentMethodName, 120) || (pm ? pm.name : null);
     }
     if (V.has(b, 'amount')) row.amount = parseAmount(b.amount);
     if (V.has(b, 'transactionAt')) row.transactionAt = parseTxnAt(b.transactionAt, true);
@@ -531,9 +543,15 @@ function keyToPublic(row) {
     name: row.name,
     keyMask: row.keyMask,
     isActive: !!row.isActive,
+    scope: row.scope,
     lastUsedAt: row.lastUsedAt,
     createdAt: row.createdAt
   };
+}
+
+function parseScope(v) {
+  if (!SCOPES.includes(v)) throw V.httpError(400, 'INVALID_SCOPE', `scope 必須是 ${SCOPES.join(' / ')}`);
+  return v;
 }
 
 exports.listApiKeys = V.ah(async (req, res) => {
@@ -551,6 +569,7 @@ exports.createApiKey = V.ah(async (req, res) => {
     name,
     keyHash: sha256Hex(token),
     keyMask: maskKey(token),
+    scope: req.body.scope === undefined ? 'full' : parseScope(req.body.scope),
     isActive: true
   });
   // The plaintext token is only ever returned here.
@@ -566,6 +585,7 @@ exports.updateApiKey = V.ah(async (req, res) => {
     row.name = name.slice(0, 120);
   }
   if (typeof req.body.isActive === 'boolean') row.isActive = req.body.isActive;
+  if (req.body.scope !== undefined) row.scope = parseScope(req.body.scope);
   await row.save();
   res.json(keyToPublic(row));
 });
@@ -577,6 +597,7 @@ exports.removeApiKey = V.ah(async (req, res) => {
   res.json({ ok: true });
 });
 
+exports.resolvePaymentMethod = resolvePaymentMethod;
 exports.toPublicTxn = toPublicTxn;
 exports.txnInclude = txnInclude;
 exports.attachMatchedEvents = attachMatchedEvents;

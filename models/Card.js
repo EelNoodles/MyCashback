@@ -43,7 +43,15 @@ module.exports = (sequelize, DataTypes) => {
       allowNull: true,
       comment: '別名清單（換行或逗號分隔）；外部記帳系統回報的卡片名稱若與別名相符也能對應到此卡'
     },
-    note: { type: DataTypes.STRING(500), allowNull: true }
+    note: { type: DataTypes.STRING(500), allowNull: true },
+    archivedAt: { type: DataTypes.DATE, allowNull: true, comment: '停用時間；停用的卡不再出現在選單、清單與建議，但紀錄保留' },
+    statementDay: { type: DataTypes.TINYINT.UNSIGNED, allowNull: true, comment: '每月結帳日 1-31（小月取月底）' },
+    dueDay: { type: DataTypes.TINYINT.UNSIGNED, allowNull: true, comment: '每月繳款截止日 1-31（小月取月底）' },
+    annualFee: { type: DataTypes.DECIMAL(10, 2), allowNull: true, comment: '年費（元）；0 表示免年費' },
+    feeMonth: { type: DataTypes.TINYINT.UNSIGNED, allowNull: true, comment: '每年幾月收年費；免年費的累計期間是收費前的 12 個月' },
+    feeWaiveAmount: { type: DataTypes.DECIMAL(12, 2), allowNull: true, comment: '免年費：累計消費達多少元' },
+    feeWaiveCount: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true, comment: '免年費：累計消費達幾筆（與金額擇一達成即可）' },
+    feeWaiveNote: { type: DataTypes.STRING(200), allowNull: true, comment: '其他免年費條件，例如「申請電子帳單」；有填且沒有金額/筆數條件時視為已符合' }
   }, {
     tableName: 'cards',
     indexes: [

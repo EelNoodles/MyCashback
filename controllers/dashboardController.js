@@ -5,6 +5,7 @@ const { CardTransaction, Point, RewardReceipt } = require('../models');
 const svc = require('../services/cashbackCycleService');
 const E = require('../services/rewardEngine');
 const P = require('../services/perkService');
+const { cardDuties } = require('../services/cardReview');
 const V = require('../utils/validate');
 const cashback = require('./cashbackController');
 const points = require('./pointController');
@@ -61,8 +62,10 @@ async function buildSummary(userId, now = new Date()) {
   const yearStart = new Date(now.getFullYear(), 0, 1);
   const today = E.startOfDay(now);
 
-  const [events, monthSpend, lastMonthSpend, receivedMonth, receivedYear, [pointRows, expiries], flows, perks, offers] = await Promise.all([
-    cashback.findEvents(userId, { status: 'active' }).then((evs) => svc.withUsage(evs, { now })),
+  const [events, monthSpend, lastMonthSpend, receivedMonth, receivedYear, [pointRows, expiries], flows, perks, offers, duties] = await Promise.all([
+    cashback.findEvents(userId, { status: 'active' })
+      // Nothing left to do for a campaign whose cards were all retired.
+      .then((evs) => svc.withUsage(evs.filter((ev) => !ev.cards.length || ev.cards.some((c) => !c.archivedAt)), { now })),
     spendBetween(userId, monthStart, nextMonth),
     spendBetween(userId, lastMonthStart, monthStart),
     receivedBetween(userId, monthStart, nextMonth),
@@ -72,7 +75,8 @@ async function buildSummary(userId, now = new Date()) {
     )),
     points.monthFlows(userId, now),
     P.loadPerks(userId, { now }).then((list) => list.filter((p) => p.phase !== 'ended')),
-    P.offersFor(userId)
+    P.offersFor(userId),
+    cardDuties(userId, now)
   ]);
 
   const ongoing = events.filter((e) => e.timing.phase === 'active');
@@ -132,6 +136,17 @@ async function buildSummary(userId, now = new Date()) {
   const pendingPerks = P.pendingClaims(perks, now);
   for (const c of pendingPerks.filter((x) => x.daysLeft !== null && x.daysLeft <= 7)) {
     attention.push({ type: 'perk_unused', severity: c.daysLeft <= 3 ? 'high' : 'medium', perkId: c.perkId, claimId: c.id, title: c.perk.title, useBy: c.useBy, daysLeft: c.daysLeft });
+  }
+  for (const { card, billing, fee } of duties) {
+    if (billing && billing.daysToDue != null && billing.daysToDue <= 7 && billing.closed !== false && billing.amount !== 0) {
+      attention.push({ type: 'card_due', severity: billing.daysToDue <= 3 ? 'high' : 'medium', cardId: card.id, title: card.name, daysLeft: billing.daysToDue, dueDate: billing.due, amount: billing.amount });
+    }
+    if (fee && fee.state === 'pending' && fee.daysLeft <= 60) {
+      attention.push({
+        type: 'fee_waiver', severity: fee.daysLeft <= 14 ? 'high' : 'medium', cardId: card.id, title: card.name, daysLeft: fee.daysLeft,
+        fee: fee.fee, remainingAmount: fee.remainingAmount, remainingCount: fee.remainingCount
+      });
+    }
   }
   const sevRank = { high: 0, medium: 1, low: 2 };
   attention.sort((a, b) => (sevRank[a.severity] - sevRank[b.severity]) || ((a.daysLeft ?? 99) - (b.daysLeft ?? 99)));

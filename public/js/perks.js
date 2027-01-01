@@ -127,12 +127,13 @@
       const best = g.options.reduce((a, b) => (b.nextRemaining < a.nextRemaining ? b : a));
       const next = g.nextMet
         ? '下個月也已達標'
-        : `本月再刷 ${F.money(g.nextRemaining, { decimals: 0 })}，下個月就能用`;
+        : (g.nextClosed ? '這個月的帳單已結帳，下個月還用不到' : `${g.basis === 'statement' ? '這期帳單' : '本月'}再刷 ${F.money(g.nextRemaining, { decimals: 0 })}，下個月就能用`);
       return `<div class="card card-pad">
         <div class="flex items-start justify-between gap-3"><div class="min-w-0 text-[15px] font-semibold leading-snug">${esc(g.titles.join('、'))}</div><span class="badge ${g.met ? 'badge-green' : 'badge-amber'} shrink-0">${g.met ? '本月可用' : '本月未達標'}</span></div>
         <div class="mt-2 flex flex-wrap gap-1.5">${cardTags(g)}</div>
         <div class="mt-3">${A.progressBar((best.nextSpent / best.amount) * 100)}</div>
         <div class="mt-1.5 text-[13px] font-medium">${esc(next)}</div>
+        <div class="text-[12px] muted">${g.basis === 'statement' ? '依帳單月份累計' : '依日曆月累計；在卡片設定填結帳日會更準'}</div>
         <details class="mt-1 text-[13px]"><summary class="cursor-pointer muted">看每一條門檻</summary>
           <ul class="mt-1 space-y-1">${g.options.map((o) => `<li class="flex justify-between gap-3"><span class="muted">前 ${o.months} 個月累計 ${F.num(o.amount)} 元</span><span class="money ${o.met ? 'font-semibold text-emerald-600 dark:text-emerald-400' : ''}">${F.num(o.spent, 0)}${o.met ? ' ✓' : ''}</span></li>`).join('')}</ul></details>
       </div>`;
@@ -186,7 +187,7 @@
       const [data, offers, tags] = await Promise.all([A.get('/perks'), A.get('/perks/catalog'), A.loadTags()]);
       state.data = data;
       state.offers = offers;
-      state.cards = tags.cards;
+      state.cards = tags.allCards;
       render();
     } catch (err) {
       $('loading').hidden = false;
@@ -382,13 +383,14 @@
     A.showError($('fError'), '');
     $('fTitle').textContent = p ? '編輯權益' : '新增權益';
     const chosen = new Set(p ? p.cards.map((c) => c.id) : (state.cardId ? [Number(state.cardId)] : []));
-    $('fCards').innerHTML = state.cards.filter((c) => c.kind === 'credit' || c.kind === 'debit' || chosen.has(c.id))
+    $('fCards').innerHTML = state.cards.filter((c) => chosen.has(c.id) || (!c.archivedAt && (c.kind === 'credit' || c.kind === 'debit')))
       .map((c) => `<button type="button" class="chip max-w-full" data-pick="${c.id}" aria-pressed="${chosen.has(c.id)}"><span class="truncate">${esc(c.name)}</span></button>`).join('') || '<span class="text-sm muted">還沒有卡片</span>';
     $('spendRows').innerHTML = '';
     const r = (p && p.openRule) || {};
     form.openType.value = r.days ? 'monthly' : (r.weekday ? 'weekly' : (r.dates ? 'dates' : 'none'));
     if (p) {
       ['title', 'category', 'provider', 'startDate', 'endDate', 'threshold', 'quota', 'prep', 'detail', 'bookUrl', 'sourceUrl', 'keywords', 'note'].forEach((k) => { form[k].value = p[k] || ''; });
+      form.valuePerUse.value = p.valuePerUse ?? '';
       form.days.value = (r.days || []).join(', ');
       form.weekday.value = r.weekday || 1;
       form.time.value = r.time || '00:00';
@@ -433,7 +435,7 @@
       remindMinutes: Number(form.remindMinutes.value),
       useByRule: type !== 'none' && form.useByRule.checked ? 'month_end' : null
     };
-    ['title', 'category', 'provider', 'startDate', 'endDate', 'threshold', 'quota', 'prep', 'detail', 'bookUrl', 'sourceUrl', 'keywords', 'note'].forEach((k) => { body[k] = form[k].value; });
+    ['title', 'category', 'provider', 'startDate', 'endDate', 'threshold', 'quota', 'prep', 'detail', 'bookUrl', 'sourceUrl', 'keywords', 'note', 'valuePerUse'].forEach((k) => { body[k] = form[k].value; });
     return body;
   }
   form.addEventListener('submit', async (e) => {

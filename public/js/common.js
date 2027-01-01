@@ -332,10 +332,11 @@
 
   // ─── Cached lookups ───
   let tagsPromise = null;
+  /** cards / pms are the ones in use, for pickers; allCards / allPms include retired ones, for filters. */
   function loadTags(force) {
     if (!tagsPromise || force) {
       tagsPromise = Promise.all([get('/tags/cards'), get('/tags/payment-methods')])
-        .then(([cards, pms]) => ({ cards, pms }))
+        .then(([allCards, allPms]) => ({ allCards, allPms, cards: allCards.filter((c) => !c.archivedAt), pms: allPms.filter((p) => !p.archivedAt) }))
         .catch((e) => { tagsPromise = null; throw e; });
     }
     return tagsPromise;

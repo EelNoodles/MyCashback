@@ -11,6 +11,7 @@ const E = require('./rewardEngine');
 const S = require('./perkSchedule');
 const { packsFor } = require('./perkCatalog');
 const { tierLabel, suggestTier } = require('./cardTiers');
+const { spendMonth, closingDate } = require('./cardPlan');
 
 const CATEGORIES = {
   lounge: '貴賓室', transfer: '機場接送', travel: '交通與旅遊', hotel: '住宿',
@@ -24,24 +25,25 @@ const cardRef = (c) => ({
 });
 
 const include = () => [
-  { model: Card, as: 'cards', attributes: ['id', 'name', 'issuer', 'color', 'imageUrl', 'network', 'tier'], through: { attributes: [] } },
+  { model: Card, as: 'cards', attributes: ['id', 'name', 'issuer', 'color', 'imageUrl', 'network', 'tier', 'statementDay', 'archivedAt'], through: { attributes: [] } },
   { model: PerkClaim, as: 'claims' }
 ];
 
-/** cardId → Map('YYYY-MM' → spend) for the cards whose perks need a spend total. */
+/** cardId → Map('YYYY-MM' → spend, by statement month) for the cards whose perks need a spend total. */
 async function monthlySpend(userId, perks, now) {
   const withRule = perks.filter((p) => p.spendRule);
   const cardIds = Array.from(new Set(withRule.flatMap((p) => p.cards.map((c) => c.id))));
   const out = new Map(cardIds.map((id) => [id, new Map()]));
+  const statementDay = new Map(withRule.flatMap((p) => p.cards.map((c) => [c.id, c.statementDay])));
   if (!cardIds.length) return out;
   const months = Math.max(...withRule.flatMap((p) => p.spendRule.map((r) => r.months)));
   const rows = await CardTransaction.findAll({
-    where: { userId, cardId: cardIds, transactionAt: { [Op.gte]: new Date(now.getFullYear(), now.getMonth() - months, 1) } },
+    where: { userId, cardId: cardIds, transactionAt: { [Op.gte]: new Date(now.getFullYear(), now.getMonth() - months - 1, 1) } },
     attributes: ['cardId', 'amount', 'transactionAt'],
     raw: true
   });
   for (const t of rows) {
-    const key = E.formatDateOnly(new Date(t.transactionAt)).slice(0, 7);
+    const key = spendMonth(statementDay.get(t.cardId), new Date(t.transactionAt));
     const m = out.get(t.cardId);
     m.set(key, (m.get(key) || 0) + Number(t.amount));
   }
@@ -68,12 +70,17 @@ function decorate(row, now, spend) {
     spendText: S.describeSpendRule(p.spendRule),
     phase,
     usage,
-    exhausted: S.exhausted(usage)
+    exhausted: S.exhausted(usage),
+    valuePerUse: p.valuePerUse == null ? null : Number(p.valuePerUse)
   };
   if (spend && p.spendRule) {
     const totals = new Map();
     for (const c of out.cards) for (const [k, v] of spend.get(c.id) || []) totals.set(k, (totals.get(k) || 0) + v);
     out.spend = S.spendStatus(p.spendRule, totals, now);
+    const days = p.cards.map((c) => c.statementDay);
+    out.spend.basis = days.length && days.every(Boolean) ? 'statement' : 'calendar';
+    // Once this month's statement has closed, more spending no longer helps next month.
+    out.spend.nextClosed = out.spend.basis === 'statement' && days.every((d) => closingDate(d, now).getMonth() !== now.getMonth());
   }
   const next = phase === 'ended' ? null : openingsOf(out, now, E.addDays(now, 400)).find((o) => o.open);
   out.nextOpenAt = next ? next.at.toISOString() : null;
@@ -120,7 +127,9 @@ function pendingClaims(perks, now) {
 }
 
 async function loadPerks(userId, { now = new Date(), withSpend = false, where = {} } = {}) {
-  const rows = await CardPerk.findAll({ where: { userId, ...where }, include: include(), order: [['id', 'ASC']] });
+  const rows = (await CardPerk.findAll({ where: { userId, ...where }, include: include(), order: [['id', 'ASC']] }))
+    // Perks go quiet with the last of their cards, unless asked for by id.
+    .filter((p) => where.id || !p.cards.length || p.cards.some((c) => !c.archivedAt));
   const spend = withSpend ? await monthlySpend(userId, rows, now) : null;
   return rows.map((r) => decorate(r, now, spend));
 }
@@ -128,7 +137,7 @@ async function loadPerks(userId, { now = new Date(), withSpend = false, where = 
 /** Catalogue packs that fit the user's cards, each item marked when already added. */
 async function offersFor(userId) {
   const [cards, have] = await Promise.all([
-    Card.findAll({ where: { userId }, order: [['name', 'ASC']] }),
+    Card.findAll({ where: { userId, archivedAt: null }, order: [['name', 'ASC']] }),
     CardPerk.findAll({ where: { userId, externalRef: { [Op.ne]: null } }, attributes: ['externalRef'], raw: true })
   ]);
   const added = new Set(have.map((r) => r.externalRef));

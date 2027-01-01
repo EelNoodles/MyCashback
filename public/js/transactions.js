@@ -9,7 +9,7 @@
   const state = {
     q: '', range: '', from: '', to: '', cardId: '', pmId: '', minAmount: '', maxAmount: '', source: '',
     page: 1, pageSize: 30, items: [], total: 0, seq: 0,
-    cards: [], pms: [],
+    cards: [], pms: [], // retired ones included
     pick: { card: null, pm: null }
   };
 
@@ -145,12 +145,14 @@
 
   // ─── Form ───
   const form = $('txnForm');
+  const inUse = (list, picked) => list.filter((x) => !x.archivedAt || x.id === picked);
   function renderPickers() {
-    $('cardPick').innerHTML = state.cards.length
-      ? state.cards.map((c) => `<button type="button" class="chip" data-card="${c.id}" aria-pressed="${state.pick.card === c.id}">${c.imageUrl ? `<img class="chip-img" src="${esc(A.asset(c.imageUrl))}" alt="">` : `<span class="pay-dot" style="background:${esc(c.color || '#94a3b8')}"></span>`}${esc(c.name)}</button>`).join('')
+    const cards = inUse(state.cards, state.pick.card);
+    $('cardPick').innerHTML = cards.length
+      ? cards.map((c) => `<button type="button" class="chip" data-card="${c.id}" aria-pressed="${state.pick.card === c.id}">${c.imageUrl ? `<img class="chip-img" src="${esc(A.asset(c.imageUrl))}" alt="">` : `<span class="pay-dot" style="background:${esc(c.color || '#94a3b8')}"></span>`}${esc(c.name)}</button>`).join('')
       : `<a class="text-sm text-brand-600 underline" href="${A.url('/tags')}">先新增卡片</a>`;
     $('pmPick').innerHTML = `<button type="button" class="chip" data-pm="" aria-pressed="${state.pick.pm == null}">直接刷卡</button>`
-      + state.pms.map((p) => `<button type="button" class="chip" data-pm="${p.id}" aria-pressed="${state.pick.pm === p.id}">${p.imageUrl ? `<img class="chip-img" src="${esc(A.asset(p.imageUrl))}" alt="">` : ''}${esc(p.name)}</button>`).join('');
+      + inUse(state.pms, state.pick.pm).map((p) => `<button type="button" class="chip" data-pm="${p.id}" aria-pressed="${state.pick.pm === p.id}">${p.imageUrl ? `<img class="chip-img" src="${esc(A.asset(p.imageUrl))}" alt="">` : ''}${esc(p.name)}</button>`).join('');
   }
   form.addEventListener('click', (e) => {
     const c = e.target.closest('[data-card]');
@@ -166,8 +168,9 @@
     $('txnTitle').textContent = t ? '編輯交易' : '記一筆';
     $('deleteTxnBtn').hidden = !t;
     const last = A.store.get('lastPick', {});
-    state.pick.card = t ? t.cardId : (state.cards.some((c) => c.id === last.card) ? last.card : (state.cards[0] && state.cards[0].id) || null);
-    state.pick.pm = t ? t.paymentMethodId : (state.pms.some((p) => p.id === last.pm) ? last.pm : null);
+    const cards = inUse(state.cards);
+    state.pick.card = t ? t.cardId : (cards.some((c) => c.id === last.card) ? last.card : (cards[0] && cards[0].id) || null);
+    state.pick.pm = t ? t.paymentMethodId : (inUse(state.pms).some((p) => p.id === last.pm) ? last.pm : null);
     renderPickers();
     form.amount.value = t ? Number(t.amount) : '';
     form.note.value = t ? t.note || '' : '';
@@ -248,7 +251,7 @@
   async function boot() {
     A.setPressed($('rangeChips'), '[data-range]', '', 'range');
     try {
-      const { cards, pms } = await A.loadTags();
+      const { allCards: cards, allPms: pms } = await A.loadTags();
       state.cards = cards;
       state.pms = pms;
       $('fCard').insertAdjacentHTML('beforeend', cards.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join(''));
@@ -257,6 +260,11 @@
     await load();
     const notes = new Set(state.items.map((t) => t.note).filter(Boolean));
     $('noteList').innerHTML = Array.from(notes).slice(0, 60).map((n) => `<option value="${esc(n)}"></option>`).join('');
+    if (params.get('open')) {
+      try { openForm(await A.get(`/transactions/${encodeURIComponent(params.get('open'))}`)); } catch (err) { A.toast(err.message, { type: 'error' }); }
+      params.delete('open');
+      history.replaceState(history.state, '', location.pathname + (params.toString() ? '?' + params : ''));
+    }
     if (params.get('new')) {
       openForm(null);
       params.delete('new');
